@@ -1,15 +1,17 @@
-"""Builds result cards from ESPN matches: downloads logos, finds a match photo in the news,
-translates scorer names and renders the picture (see :mod:`bot.cards`)."""
+"""Builds result and daily-fixture cards from ESPN matches."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import Sequence
+from datetime import date, tzinfo
 from pathlib import Path
 
 from .cards import CardEvent, CardTeam, ResultCard, render_card
 from .catalog import Category
+from .daycard import render_day_cards
 from .espn import Match, TeamScore
 from .net import FetchError, HttpClient
 from .render import team_name
@@ -21,6 +23,8 @@ from .writer import LLMError, PostWriter
 log = logging.getLogger(__name__)
 
 ASSET_TIMEOUT_SEC = 15
+DAY_LOGO_TIMEOUT_SEC = 7
+DAY_LOGO_CONCURRENCY = 8
 LOGO_CACHE_SIZE = 200
 HERO_WINDOW_SEC = 12 * 3600  # match reports published up to this long after kickoff
 HERO_CANDIDATES = 3
@@ -55,6 +59,7 @@ class CardMaker:
         self._brand = brand
         self._brand_logo = BRAND_LOGO.read_bytes() if BRAND_LOGO.is_file() else None
         self._assets: OrderedDict[str, bytes | None] = OrderedDict()
+        self._day_logo_slots = asyncio.Semaphore(DAY_LOGO_CONCURRENCY)
         self._names: dict[str, str] | None = None
 
     # ---------------------------------------------------------------- assets
@@ -161,6 +166,26 @@ class CardMaker:
             brand=self._brand, brand_logo=self._brand_logo,
         )
         return await asyncio.to_thread(render_card, card)
+
+    async def make_day(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
+                       tz: tzinfo) -> list[bytes]:
+        """Build the overview using the same fixtures as the accompanying text."""
+        matches = [match for _, fixtures in groups for match in fixtures]
+        urls = dict.fromkeys(team.logo for match in matches for team in (match.home, match.away)
+                             if team.logo)
+        logos: dict[str, bytes | None] = {}
+
+        async def load_logo(url: str) -> None:
+            async with self._day_logo_slots:
+                logos[url] = await self._asset(url)
+
+        try:
+            async with asyncio.timeout(DAY_LOGO_TIMEOUT_SEC):
+                await asyncio.gather(*(load_logo(url) for url in urls))
+        except TimeoutError:
+            log.info("Часть эмблем для расписания на %s не успела загрузиться", day)
+        return await asyncio.to_thread(render_day_cards, day, matches, tz, logos,
+                                       brand=self._brand, brand_logo=self._brand_logo)
 
 
 async def _none() -> None:

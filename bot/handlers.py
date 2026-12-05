@@ -20,12 +20,13 @@ from aiogram.types import (
 
 from . import texts
 from .catalog import ALL_CATEGORY_KEYS, CATEGORY_BY_KEY
+from .config import MOSCOW_TZ
 from .keyboards import (
     REMOVE_MENU, Btn, NewsAction, SettingsAction, main_menu, post_keyboard, published_keyboard,
     settings_keyboard,
 )
 from .notifier import DeliveryError
-from .render import fit_post, parse_post, render_day, render_post, render_result
+from .render import CAPTION_LIMIT, fit_post, parse_post, plain_len, render_day, render_post, render_result
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
@@ -149,17 +150,34 @@ async def cmd_latest(message: Message, command: CommandObject, app: App) -> None
 
 
 async def show_today(message: Message, app: App) -> None:
-    day, groups, failed = await app.matches.day_overview()
+    day, groups, failed = await app.matches.day_overview(tz=MOSCOW_TZ)
+    menu = await _menu(app)
     if groups:
-        chunks = render_day(day, groups, app.config.tz)
+        chunks = render_day(day, groups, MOSCOW_TZ, tz_label="МСК")
         if failed:
             chunks.append(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
+        try:
+            cards = await app.cards.make_day(day, groups, MOSCOW_TZ)
+        except Exception:
+            log.exception("Не удалось нарисовать расписание на %s", day)
+            cards = []
+        for page, card in enumerate(cards, 1):
+            caption = chunks[0] if page == 1 and plain_len(chunks[0]) <= CAPTION_LIMIT else None
+            try:
+                await message.answer_photo(
+                    BufferedInputFile(card, f"futera-matches-{day}-{page}.jpg"),
+                    caption=caption, reply_markup=menu,
+                )
+            except TelegramAPIError as exc:
+                log.warning("Не удалось отправить карточку расписания на %s: %s", day, exc)
+                break
+            if caption:
+                chunks.pop(0)
     elif failed:
         chunks = [f"⚠️ ESPN не вернул расписание для этих турниров: {esc(', '.join(failed))}. "
                   "Подробности записаны в журнал бота."]
     else:
         chunks = ["📅 Сегодня матчей отслеживаемых турниров нет."]
-    menu = await _menu(app)
     for chunk in chunks:
         await message.answer(chunk, reply_markup=menu)
 

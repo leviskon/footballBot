@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 _TOKEN_RE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{30,}")
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 

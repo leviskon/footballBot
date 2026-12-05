@@ -104,6 +104,19 @@ def render_news(record: NewsRecord, tz: tzinfo) -> str:
 
 # ---------------------------------------------------------------------- matches
 
+_UNPLAYED_LABELS = {
+    "STATUS_POSTPONED": "перенесён",
+    "STATUS_DELAYED": "задержка",
+    "STATUS_CANCELED": "отменён",
+    "STATUS_CANCELLED": "отменён",
+    "STATUS_FORFEIT": "тех. итог",
+}
+
+
+def unplayed_label(match: Match) -> str:
+    return _UNPLAYED_LABELS.get(match.status_name, "прерван")
+
+
 def _score(team: TeamScore) -> str:
     return "–" if team.score is None else str(team.score)
 
@@ -154,18 +167,21 @@ def _match_line(match: Match, tz: tzinfo) -> str:
     home, away = esc(team_name(match.home.name)), esc(team_name(match.away.name))
     if match.is_final:
         return f"✅ {home} {_score(match.home)}:{_score(match.away)} {away}"
+    if match.is_cancelled:
+        return f"⏸ {home} — {away} ({unplayed_label(match)})"
     if match.is_live:
         clock = esc(match.clock) if match.clock else "live"
         return f"🔴 <code>{clock}</code> {home} {_score(match.home)}:{_score(match.away)} {away}"
-    if match.is_cancelled:
-        return f"⏸ {home} — {away} (перенесён)"
+    if match.state == "post":
+        return f"⌛ {home} — {away} (ожидается итог)"
     kickoff = match.kickoff.astimezone(tz).strftime("%H:%M")
     return f"<code>{kickoff}</code> {home} — {away}"
 
 
 def render_day(day: date, groups: Sequence[tuple[Category, Sequence[Match]]], tz: tzinfo,
-               *, title: str = "Матчи") -> list[str]:
-    blocks = [f"📅 <b>{esc(title)} {format_day(day)}</b>"]
+               *, title: str = "Матчи", tz_label: str = "") -> list[str]:
+    suffix = f" · {esc(tz_label)}" if tz_label else ""
+    blocks = [f"📅 <b>{esc(title)} {format_day(day)}</b>{suffix}"]
     for league, matches in groups:
         rows = [f"{league.emoji} <b>{esc(league.name)}</b>"]
         rows += [_match_line(m, tz) for m in matches]

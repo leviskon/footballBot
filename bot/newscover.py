@@ -12,7 +12,10 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from .cards import _open, _vertical_fade, brand_font, score_font
+from .cards import (
+    FUTERA_INK as INK, FUTERA_RED as RED, FUTERA_WHITE as WHITE,
+    _fit_label, _open, _vertical_fade, brand_font, score_font,
+)
 from .sources import SOURCE_BY_KEY
 from .storage import NewsRecord
 from .textutil import fold, truncate
@@ -21,9 +24,6 @@ log = logging.getLogger(__name__)
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 SIZE = 1200
-INK = (9, 13, 24)
-RED = (234, 13, 48)
-WHITE = (248, 249, 252)
 PHOTO_HEIGHT = 900
 
 
@@ -46,12 +46,6 @@ def _named_art(directory: Path, title: str) -> bytes | None:
         if name and f" {name} " in f" {text} ":
             paths.append(path)
     return _read_asset(paths[0]) if len(paths) == 1 else None
-
-
-def _fit_label(text: str, font_factory, size: int, max_width: int) -> ImageFont.FreeTypeFont:
-    font = font_factory(size)
-    width = font.getlength(text)
-    return font_factory(max(1, int(size * max_width / width))) if width > max_width else font
 
 
 def _headline_layout(text: str, width: int) -> tuple[list[str], ImageFont.FreeTypeFont]:

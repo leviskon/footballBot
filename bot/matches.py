@@ -160,15 +160,16 @@ class MatchService:
             self._cache.clear()
         return matches
 
-    async def day_overview(self, day: date | None = None
+    async def day_overview(self, day: date | None = None, *, tz: tzinfo | None = None
                            ) -> tuple[date, list[tuple[Category, list[Match]]], list[str]]:
-        """Matches of tracked competitions on a local calendar day.
+        """Matches of tracked competitions on a calendar day in the requested timezone.
 
         Returns ``(day, [(league, matches)], [names of leagues that failed to load])``.
         """
         settings = await self._settings.get()
-        day = day or datetime.now(self._tz).date()
-        start = datetime.combine(day, dtime.min, tzinfo=self._tz)
+        tz = tz if tz is not None else self._tz
+        day = day or datetime.now(tz).date()
+        start = datetime.combine(day, dtime.min, tzinfo=tz)
         end = start + timedelta(days=1)
         # Include dates in the US scoreboard calendar and the UTC event dates.
         first = start.astimezone(ESPN_CALENDAR_TZ).date()

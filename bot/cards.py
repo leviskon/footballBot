@@ -26,6 +26,9 @@ BG = (14, 14, 14)
 WHITE = (255, 255, 255)
 GREY = (170, 170, 170)
 GREEN = (86, 224, 58)
+FUTERA_INK = (9, 13, 24)
+FUTERA_RED = (234, 13, 48)
+FUTERA_WHITE = (248, 249, 252)
 SS = 3  # supersampling factor for shapes Pillow would otherwise draw without antialiasing
 
 MAX_ROWS = 6
@@ -92,6 +95,12 @@ def brand_font(size: int) -> ImageFont.FreeTypeFont:
 
 def condensed(size: int, weight: int = 500) -> ImageFont.FreeTypeFont:
     return _font("RobotoCondensed.ttf", size, weight)
+
+
+def _fit_label(text: str, font_factory, size: int, max_width: int) -> ImageFont.FreeTypeFont:
+    font = font_factory(size)
+    width = font.getlength(text)
+    return font_factory(max(1, int(size * max_width / width))) if width > max_width else font
 
 
 def _fit_font(text: str, max_width: int, size: int, minimum: int,

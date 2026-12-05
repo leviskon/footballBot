@@ -12,6 +12,7 @@ import pytest
 
 from bot.access import Access
 from bot.classifier import Classifier
+from bot.config import MOSCOW_TZ
 from bot.espn import Match, TeamScore
 from bot.matches import MatchService
 from bot.net import FeedResponse, FetchError
@@ -466,6 +467,12 @@ def test_day_overview_keeps_partial_results_and_uses_the_local_midnight(tmp_path
                 ("epl", ["early", "later"]), ("ligue1", ["french"]),
             ]
             assert calls == {("eng.1", 4), ("eng.1", 5), ("fra.1", 4), ("fra.1", 5)}
+
+            actual_day, groups, failed = await service.day_overview(day.date(), tz=MOSCOW_TZ)
+            assert actual_day == day.date() and failed == ["Лига 1"]
+            assert [(league.key, [m.id for m in matches]) for league, matches in groups] == [
+                ("epl", ["later", "tomorrow"]), ("ligue1", ["french"]),
+            ]
         finally:
             await db.close()
 

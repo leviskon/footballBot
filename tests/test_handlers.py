@@ -1,9 +1,13 @@
 """The «✍️ Сделать пост» flow with fake Telegram objects."""
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from bot.handlers import _publish, _write_post
+from bot.catalog import EPL
+from bot.config import MOSCOW_TZ
+from bot.espn import Match, TeamScore
+from bot.handlers import _publish, _write_post, show_today
 from bot.keyboards import NewsAction
 from bot.photos import Picture
 from bot.storage import NewsRecord, NewsStatus
@@ -46,6 +50,9 @@ class FakeMessage:
     async def answer(self, text, **kwargs):
         self.replies.append(FakeMessage(text))
 
+    async def answer_photo(self, photo, **kwargs):
+        return await self.reply_photo(photo, **kwargs)
+
 
 class FakeCallback:
     def __init__(self):
@@ -53,6 +60,59 @@ class FakeCallback:
 
     async def answer(self, text=None, **kwargs):
         self.answers.append(text or "")
+
+
+def today_app(fixtures, cards, failed=()):
+    moscow_day = fixtures[0].kickoff.astimezone(MOSCOW_TZ).date()
+    groups = [(EPL, fixtures)]
+
+    async def overview(*, tz):
+        assert tz == MOSCOW_TZ
+        return moscow_day, groups, list(failed)
+
+    async def make_day(day, actual_groups, tz):
+        assert (day, actual_groups, tz) == (moscow_day, groups, MOSCOW_TZ)
+        return cards
+
+    async def settings():
+        return SimpleNamespace(paused=False)
+
+    return SimpleNamespace(matches=SimpleNamespace(day_overview=overview),
+                           cards=SimpleNamespace(make_day=make_day),
+                           settings=SimpleNamespace(get=settings),
+                           config=SimpleNamespace(tz=timezone.utc))
+
+
+def test_today_sends_the_card_with_the_match_text():
+    fixture = Match("1", "eng.1", datetime(2026, 12, 4, 21, 30, tzinfo=timezone.utc),
+                    "post", "STATUS_FULL_TIME", True, "",
+                    TeamScore("1", "Chelsea", 2, None, True),
+                    TeamScore("2", "Liverpool", 1, None, False))
+    request = FakeMessage("📅 Матчи сегодня")
+    asyncio.run(show_today(request, today_app([fixture], [b"card"])))
+
+    [photo] = request.replies
+    assert photo.sent_photo.filename == "futera-matches-2026-12-05-1.jpg"
+    assert "5 декабря</b> · МСК" in photo.caption
+    assert "Челси 2:1 Ливерпуль" in photo.caption
+    assert photo.markup is not None
+
+
+def test_today_keeps_long_schedule_and_partial_failure_as_text():
+    kickoff = datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)
+    fixtures = [Match(str(i), "eng.1", kickoff, "pre", "STATUS_SCHEDULED", False, "",
+                      TeamScore("1", f"Academy United Athletic {i}", None, None, False),
+                      TeamScore("2", f"Royal Football Athletic City {i}", None, None, False))
+                for i in range(24)]
+    request = FakeMessage("📅 Матчи сегодня")
+    asyncio.run(show_today(request, today_app(fixtures, [b"page-1", b"page-2"], ["Бундеслига"])))
+
+    first, second, schedule, warning = request.replies
+    assert first.caption is None and second.caption is None
+    assert first.sent_photo.filename.endswith("-1.jpg")
+    assert second.sent_photo.filename.endswith("-2.jpg")
+    assert schedule.text.count("<code>18:00</code>") == len(fixtures)
+    assert "Расписание загружено не полностью: Бундеслига" in warning.text
 
 
 RECORD = NewsRecord(id="n1", source="sportsru", lang="ru", url="https://ru.example/1",

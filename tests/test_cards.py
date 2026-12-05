@@ -1,12 +1,17 @@
 import asyncio
 import io
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from PIL import Image
 
 from bot.cardmaker import CardMaker, _minute_key, mentions_both
 from bot.cards import CardEvent, CardTeam, ResultCard, render_card, to_jpeg, H, W
 from bot.catalog import EPL
+from bot.config import MOSCOW_TZ
+from bot.daycard import (
+    HEADER, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, _match_badge, _timezone_label, render_day_cards,
+)
 from bot.espn import Goal, Match, TeamScore
 from bot.net import FetchError
 from bot.photos import PhotoFinder
@@ -40,6 +45,39 @@ def test_to_jpeg_rejects_tiny_and_broken_pictures():
     assert to_jpeg(png((10, 20, 30, 255), (800, 450)))[:2] == b"\xff\xd8"
     assert to_jpeg(png((10, 20, 30, 255), (50, 50))) is None
     assert to_jpeg(b"<html>") is None
+
+
+def test_day_card_uses_local_time_and_scores():
+    kickoff = datetime(2026, 12, 5, 13, 30, tzinfo=timezone.utc)
+    tz = timezone(timedelta(hours=6))
+    fixture = Match("1", "eng.1", kickoff, "pre", "STATUS_SCHEDULED", False, "",
+                    TeamScore("1", "Chelsea", None, None, False),
+                    TeamScore("2", "Liverpool", None, None, False))
+    live = replace(fixture, state="in", status_name="STATUS_IN_PROGRESS", clock="64′",
+                   home=replace(fixture.home, score=2), away=replace(fixture.away, score=1))
+    final = replace(live, state="post", status_name="STATUS_FULL_TIME", completed=True)
+    postponed = replace(fixture, status_name="STATUS_POSTPONED")
+
+    assert _match_badge(fixture, tz) == ("19:30", "")
+    assert _match_badge(fixture, MOSCOW_TZ) == ("16:30", "")
+    assert _timezone_label(kickoff.date(), MOSCOW_TZ) == "ВРЕМЯ МСК"
+    assert _match_badge(live, tz) == ("2:1", "64′")
+    assert _match_badge(final, tz) == ("2:1", "ФИНАЛ")
+    assert _match_badge(postponed, tz) == ("ПЕРЕНЕСЁН", "")
+
+    fixtures = [replace(fixture, id=str(i), kickoff=kickoff + timedelta(minutes=i))
+                for i in range(1, PAGE_SIZE + 1)]
+    # The first row must be the finished match by kickoff, even when passed in last.
+    first, second = render_day_cards(kickoff.date(), [*fixtures, final], tz, {},
+                                     brand="FUTERA", brand_logo=None)
+    with Image.open(io.BytesIO(first)) as page:
+        assert page.format == "JPEG" and page.width == W
+        red, green, _ = page.getpixel((530, HEADER + ROW_HEIGHT // 2))
+        assert red > 200 and green < 50
+        red, _, _ = page.getpixel((530, HEADER + ROW_HEIGHT + ROW_GAP + ROW_HEIGHT // 2))
+        assert red < 80
+    with Image.open(io.BytesIO(second)) as page:
+        assert page.width == W and page.height < 450
 
 
 def test_match_report_titles():
