@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time as dtime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo
 
 from .catalog import CATEGORIES, Category
 from .espn import EspnClient, Match
@@ -19,6 +21,7 @@ IDLE_POLL_SEC = 30 * 60
 RESULT_MAX_AGE_SEC = 36 * 3600
 DIGEST_WINDOW = timedelta(hours=3)
 OVERVIEW_CACHE_SEC = 120
+ESPN_CALENDAR_TZ = ZoneInfo("America/New_York")
 
 _SEEDED_LEAGUES_KEY = "seeded_leagues"
 _DIGEST_KEY = "digest_sent_on"
@@ -167,30 +170,37 @@ class MatchService:
         day = day or datetime.now(self._tz).date()
         start = datetime.combine(day, dtime.min, tzinfo=self._tz)
         end = start + timedelta(days=1)
-        # ESPN groups matches by its own calendar day, so look one day around the range.
-        utc_day = start.astimezone(timezone.utc).date()
-        utc_days = [utc_day + timedelta(days=offset) for offset in (-1, 0, 1)]
+        # Include dates in the US scoreboard calendar and the UTC event dates.
+        first = start.astimezone(ESPN_CALENDAR_TZ).date()
+        last = (end.astimezone(timezone.utc) - timedelta(microseconds=1)).date()
+        dates = tuple(first + timedelta(days=offset) for offset in range((last - first).days + 1))
+
+        async def league_matches(league: Category) -> tuple[list[Match], bool]:
+            code = league.espn_code or ""
+            responses = await asyncio.gather(*(self._cached_matches(code, day) for day in dates),
+                                             return_exceptions=True)
+            matches: dict[str, Match] = {}
+            failed = False
+            for queried_day, response in zip(dates, responses, strict=True):
+                if isinstance(response, FetchError):
+                    failed = True
+                    log.warning("Не удалось получить расписание %s на %s: %s",
+                                league.name, queried_day, response)
+                elif isinstance(response, BaseException):
+                    raise response
+                else:
+                    matches.update((m.id, m) for m in response if start <= m.kickoff < end)
+            return sorted(matches.values(), key=lambda m: (m.kickoff, m.id)), failed
 
         groups: list[tuple[Category, list[Match]]] = []
         failed: list[str] = []
-        for league in tracked_leagues(settings):
-            code = league.espn_code or ""
-            matches: dict[str, Match] = {}
-            errors = 0
-            for utc_date in utc_days:
-                try:
-                    for match in await self._cached_matches(code, utc_date):
-                        matches[match.id] = match
-                except FetchError as exc:
-                    errors += 1
-                    log.warning("Не удалось получить расписание %s: %s", league.name, exc)
-            if errors == len(utc_days):
+        leagues = tracked_leagues(settings)
+        results = await asyncio.gather(*(league_matches(league) for league in leagues))
+        for league, (today_matches, has_error) in zip(leagues, results, strict=True):
+            if has_error:
                 failed.append(league.name)
-                continue
-            todays = sorted((m for m in matches.values() if start <= m.kickoff < end),
-                            key=lambda m: (m.kickoff, m.id))
-            if todays:
-                groups.append((league, todays))
+            if today_matches:
+                groups.append((league, today_matches))
         return day, groups, failed
 
     async def maybe_send_digest(

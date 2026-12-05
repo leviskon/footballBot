@@ -13,7 +13,11 @@ from .net import FetchError, HttpClient
 
 log = logging.getLogger(__name__)
 
-SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard"
+SCOREBOARD_URL = "https://site.web.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard"
+SCOREBOARD_FALLBACK_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard"
+SCOREBOARD_HOSTS = (SCOREBOARD_URL, SCOREBOARD_FALLBACK_URL)
+SCOREBOARD_TIMEOUT_SEC = 6
+SCOREBOARD_CONCURRENCY = 9
 NOT_PLAYED = frozenset({
     "STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_CANCELLED", "STATUS_ABANDONED",
     "STATUS_SUSPENDED", "STATUS_DELAYED", "STATUS_FORFEIT",
@@ -210,11 +214,33 @@ def parse_scoreboard(data: Any, code: str) -> list[Match]:
 class EspnClient:
     def __init__(self, http: HttpClient) -> None:
         self._http = http
+        self._scoreboard_requests = asyncio.Semaphore(SCOREBOARD_CONCURRENCY)
 
     async def scoreboard(self, code: str, day: date) -> list[Match]:
-        data = await self._http.fetch_json(SCOREBOARD_URL.format(code=code),
-                                           params={"dates": day.strftime("%Y%m%d")})
-        return parse_scoreboard(data, code)
+        params = {"dates": day.strftime("%Y%m%d")}
+        errors = []
+        async with self._scoreboard_requests:
+            for endpoint in SCOREBOARD_HOSTS:
+                host = endpoint.split("/", 3)[2]
+                try:
+                    async with asyncio.timeout(SCOREBOARD_TIMEOUT_SEC):
+                        data = await self._http.fetch_json(endpoint.format(code=code), params=params)
+                    events = data.get("events") if isinstance(data, dict) else None
+                    if not isinstance(events, list):
+                        raise FetchError("в ответе нет списка матчей")
+                    matches = parse_scoreboard(data, code)
+                    if events and not matches:
+                        raise FetchError("не удалось разобрать матчи из ответа")
+                except TimeoutError:
+                    errors.append(f"{host}: таймаут")
+                except FetchError as exc:
+                    errors.append(f"{host}: {exc}")
+                else:
+                    if errors:
+                        log.info("Расписание %s на %s получено через %s (%s)",
+                                 code, day, host, errors[0])
+                    return matches
+        raise FetchError(", ".join(errors))
 
     async def matches_on(self, code: str, days: Iterable[date]) -> list[Match]:
         """Matches of a competition on several days, deduplicated and sorted by kickoff.

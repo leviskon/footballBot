@@ -1,11 +1,15 @@
+import asyncio
 import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
+
 from bot.catalog import EPL, UNL
-from bot.espn import parse_scoreboard
+from bot.espn import SCOREBOARD_FALLBACK_URL, SCOREBOARD_URL, EspnClient, parse_scoreboard
+from bot.net import FetchError
 from bot.render import render_day, render_news, render_result, split_message, team_name
 from bot.storage import NewsRecord
 
@@ -68,6 +72,37 @@ def test_penalty_shootout():
 def test_parse_scoreboard_tolerates_garbage():
     assert parse_scoreboard(None, "eng.1") == []
     assert parse_scoreboard({"events": [{"id": 1}]}, "eng.1") == []
+
+
+@pytest.mark.parametrize("first_response", [FetchError("HTTP 403"), {}, {"events": [{"id": 1}]}])
+def test_scoreboard_retries_with_another_host(first_response):
+    class FakeHttp:
+        def __init__(self):
+            self.calls = []
+
+        async def fetch_json(self, url, params):
+            self.calls.append((url, params))
+            if len(self.calls) == 1:
+                if isinstance(first_response, Exception):
+                    raise first_response
+                return first_response
+            return load("espn_own_goal.json")
+
+    http = FakeHttp()
+    day = date(2026, 12, 5)
+    [match] = asyncio.run(EspnClient(http).scoreboard("eng.1", day))
+    assert match.home.name == "Liverpool"
+    assert http.calls == [(endpoint.format(code="eng.1"), {"dates": "20261205"})
+                          for endpoint in (SCOREBOARD_URL, SCOREBOARD_FALLBACK_URL)]
+
+
+def test_empty_scoreboard_is_a_success():
+    class FakeHttp:
+        async def fetch_json(self, url, params):
+            assert url == SCOREBOARD_URL.format(code="eng.1")
+            return {"events": []}
+
+    assert asyncio.run(EspnClient(FakeHttp()).scoreboard("eng.1", date(2026, 12, 5))) == []
 
 
 def test_team_name_translation():

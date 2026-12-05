@@ -436,6 +436,42 @@ def test_live_match_polls_often_idle_rarely(tmp_path):
     run(scenario())
 
 
+def test_day_overview_keeps_partial_results_and_uses_the_local_midnight(tmp_path):
+    async def scenario():
+        db = await Storage.open(tmp_path / "schedule.sqlite3")
+        try:
+            settings = SettingsStore(db)
+            await settings.update(lambda s: s.categories.intersection_update({"epl", "ligue1"}))
+            local_tz = timezone(timedelta(hours=6))
+            day = datetime(2026, 12, 5, tzinfo=local_tz)
+            early = make_match("early", final=False, kickoff=day.astimezone(timezone.utc))
+            later = make_match("later", final=False, kickoff=day + timedelta(hours=19))
+            tomorrow = make_match("tomorrow", final=False, kickoff=day + timedelta(days=1))
+            calls = set()
+
+            class PartialEspn:
+                async def scoreboard(self, code, query_day):
+                    calls.add((code, query_day.day))
+                    if code == "fra.1" and query_day.day == 4:
+                        raise FetchError("HTTP 403")
+                    if code == "fra.1":
+                        return [replace(later, id="french", league_code=code)]
+                    return [early, later, tomorrow]  # the same matches can appear on both pages
+
+            service = MatchService(PartialEspn(), db, settings, tz=local_tz, interval=60,
+                                   digest_time=day.time())
+            actual_day, groups, failed = await service.day_overview(day.date())
+            assert actual_day == day.date() and failed == ["Лига 1"]
+            assert [(league.key, [m.id for m in matches]) for league, matches in groups] == [
+                ("epl", ["early", "later"]), ("ligue1", ["french"]),
+            ]
+            assert calls == {("eng.1", 4), ("eng.1", 5), ("fra.1", 4), ("fra.1", 5)}
+        finally:
+            await db.close()
+
+    run(scenario())
+
+
 def test_topic_pages_are_skipped():
     source = replace(RU, skip_urls=r"_DN-\d+\.html")
     now = int(time.time())

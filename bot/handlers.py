@@ -153,12 +153,13 @@ async def show_today(message: Message, app: App) -> None:
     day, groups, failed = await app.matches.day_overview()
     if groups:
         chunks = render_day(day, groups, app.config.tz)
+        if failed:
+            chunks.append(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
     elif failed:
-        chunks = ["⚠️ Не удалось загрузить расписание. Попробуй чуть позже."]
+        chunks = [f"⚠️ ESPN не вернул расписание для этих турниров: {esc(', '.join(failed))}. "
+                  "Подробности записаны в журнал бота."]
     else:
         chunks = ["📅 Сегодня матчей отслеживаемых турниров нет."]
-    if groups and failed:
-        chunks.append(f"⚠️ Не загрузились: {esc(', '.join(failed))}")
     menu = await _menu(app)
     for chunk in chunks:
         await message.answer(chunk, reply_markup=menu)

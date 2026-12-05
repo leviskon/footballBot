@@ -55,7 +55,7 @@ SOURCES: tuple[Source, ...] = (
            featured=True, format="telegram"),
     Source("athletic", "The Athletic", "https://www.nytimes.com/athletic/rss/football/", "en",
            featured=True),
-    Source("espn_news", "ESPN FC", "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/news",
+    Source("espn_news", "ESPN FC", "https://site.web.api.espn.com/apis/site/v2/sports/soccer/eng.1/news",
            "en", featured=True, format="espn", category="epl"),
     Source("goal", "GOAL", "https://www.goal.com/en/sitemap/google-news.xml", "en", featured=True,
            format="news_sitemap", include_urls=r"/en/(?:news|lists)/"),
