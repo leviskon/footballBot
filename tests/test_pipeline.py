@@ -537,14 +537,21 @@ def test_disabling_source_hides_previously_collected_news():
         try:
             collector = NewsCollector(FakeHttp(), db, SettingsStore(db), Classifier(),
                                       max_age_hours=3, interval=60)
-            assert "matchtv" not in {source.key for source in collector.sources}
+            assert {source.lang for source in collector.sources} == {"ru", "en", "es"}
+            assert {source.key for source in collector.sources if source.lang == "ru"} == {
+                "championat", "soccerru", "rambler",
+            }
 
-            enabled = NewsRecord("active", "sportsru", "ru", "https://sports.example/1",
+            enabled = NewsRecord("active", "championat", "ru", "https://championat.example/1",
                                  "Новость", "", 100, 100, NewsStatus.PENDING,
                                  categories=("epl",), relevant=True)
-            disabled = replace(enabled, id="queued", source="matchtv", url="https://matchtv.example/1")
-            delivered = replace(disabled, id="delivered", status=NewsStatus.SENT)
-            await db.add_news([enabled, disabled, delivered])
+            disabled = [
+                replace(enabled, id=source.key, source=source.key, lang=source.lang,
+                        url=f"https://{source.key}.example/1")
+                for source in SOURCE_BY_KEY.values() if not source.enabled
+            ]
+            delivered = replace(disabled[0], id="delivered", status=NewsStatus.SENT)
+            await db.add_news([enabled, delivered, *disabled])
 
             assert [story.id for story in await db.pending_news(5)] == ["active"]
             assert [story.id for story in await db.latest_news(5, {"epl"})] == ["active"]

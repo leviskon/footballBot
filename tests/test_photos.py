@@ -92,7 +92,7 @@ def test_matching_photo_in_database_takes_priority_over_web_search(tmp_path):
         db = await Storage.open(tmp_path / "t.sqlite3")
         title = "Ливерпуль продлил контракт с Мохамедом Салахом"
         record = story("c", "championat", title)
-        other = story("r", "sportsru", title, image="https://img.example/salah.jpg")
+        other = story("r", "soccerru", title, image="https://img.example/salah.jpg")
         await db.add_news([record, other])
         http = FakeHttp({other.image: jpeg_source()})
         assert await PhotoFinder(http, db).for_news(record, ()) is not None

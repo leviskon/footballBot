@@ -36,14 +36,9 @@ class Source:
 
 SOURCES: tuple[Source, ...] = (
     # Russian-language outlets
-    Source("sportsru", "Sports.ru", "https://www.sports.ru/rss/rubric.xml?s=208", "ru"),
     Source("championat", "Чемпионат", "https://www.championat.com/rss/news/football/", "ru"),
-    Source("sportexpress", "Спорт-Экспресс",
-           "https://www.sport-express.ru/services/materials/news/football/se/", "ru"),
     Source("soccerru", "Soccer.ru", "https://www.soccer.ru/rss.xml", "ru"),
     Source("rambler", "Рамблер Спорт", "https://sport.rambler.ru/rss/football/", "ru"),
-    # Keep the label for news delivered before this feed was disabled.
-    Source("matchtv", "Матч ТВ", "https://matchtv.ru/news/rss/football", "ru", enabled=False),
     # English-language outlets
     Source("bbc", "BBC Sport", "https://feeds.bbci.co.uk/sport/football/rss.xml", "en", featured=True),
     Source("guardian", "The Guardian", "https://www.theguardian.com/football/rss", "en"),
@@ -83,32 +78,41 @@ SOURCES: tuple[Source, ...] = (
            featured=True),
     Source("sportes", "Sport", "https://www.sport.es/es/rss/last-news/news.xml", "es", featured=True,
            skip_urls=r"/(?:baloncesto|motor|tenis|ciclismo|polideportivo)/"),
-    # Italian-language outlets (incl. the insiders Gianluca Di Marzio and Alfredo Pedullà)
+    # Keep disabled source keys so storage can filter previously collected news.
+    Source("matchtv", "Матч ТВ", "https://matchtv.ru/news/rss/football", "ru", enabled=False),
+    Source("sportsru", "Sports.ru", "https://www.sports.ru/rss/rubric.xml?s=208", "ru",
+           enabled=False),
+    Source("sportexpress", "Спорт-Экспресс",
+           "https://www.sport-express.ru/services/materials/news/football/se/", "ru", enabled=False),
     Source("gazzetta", "La Gazzetta dello Sport",
-           "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio.xml", "it", featured=True),
+           "https://www.gazzetta.it/dynamic-feed/rss/section/Calcio.xml", "it",
+           enabled=False, featured=True),
     Source("corrieredellosport", "Corriere dello Sport",
-           "https://www.corrieredellosport.it/rss/calcio", "it", featured=True),
-    Source("tuttosport", "Tuttosport", "https://www.tuttosport.com/rss/calcio", "it", featured=True),
-    Source("skysportit", "Sky Sport Italia", "https://sport.sky.it/rss/sport_calcio.xml", "it"),
+           "https://www.corrieredellosport.it/rss/calcio", "it", enabled=False, featured=True),
+    Source("tuttosport", "Tuttosport", "https://www.tuttosport.com/rss/calcio", "it",
+           enabled=False, featured=True),
+    Source("skysportit", "Sky Sport Italia", "https://sport.sky.it/rss/sport_calcio.xml", "it",
+           enabled=False),
     Source("dimarzio", "Джанлука Ди Марцио", "https://www.gianlucadimarzio.com/rss", "it",
-           featured=True),
-    Source("pedulla", "Альфредо Педулла", "https://www.alfredopedulla.com/feed/", "it"),
-    # German-language outlets
-    Source("kicker", "Kicker", "https://newsfeed.kicker.de/news/fussball", "de", featured=True),
-    Source("bild", "Bild", "https://www.bild.de/feed/bundesliga.xml", "de", featured=True),
-    Source("sport1", "SPORT1", "https://www.sport1.de/sitemap/news/current", "de", featured=True,
-           format="news_sitemap", include_urls=r"/news/fussball/"),
-    # French-language outlets
+           enabled=False, featured=True),
+    Source("pedulla", "Альфредо Педулла", "https://www.alfredopedulla.com/feed/", "it",
+           enabled=False),
+    Source("kicker", "Kicker", "https://newsfeed.kicker.de/news/fussball", "de",
+           enabled=False, featured=True),
+    Source("bild", "Bild", "https://www.bild.de/feed/bundesliga.xml", "de",
+           enabled=False, featured=True),
+    Source("sport1", "SPORT1", "https://www.sport1.de/sitemap/news/current", "de",
+           enabled=False, featured=True, format="news_sitemap", include_urls=r"/news/fussball/"),
     Source("lequipe", "L'Équipe", "https://dwh.lequipe.fr/api/edito/rss?path=/Football/", "fr",
-           featured=True),
-    Source("footmercato", "Foot Mercato", "https://www.footmercato.net/flux-rss", "fr"),
+           enabled=False, featured=True),
+    Source("footmercato", "Foot Mercato", "https://www.footmercato.net/flux-rss", "fr",
+           enabled=False),
     Source("rmcsport", "RMC Sport", "https://rmcsport.bfmtv.com/rss/football/", "fr",
-           skip_urls=r"_DN-\d+\.html"),
-    # Portuguese-language outlets
-    Source("abola", "A Bola", "https://www.abola.pt/rss-articles.xml", "pt", featured=True,
-           include_urls=r"/noticias/"),
-    Source("record", "Record", "https://www.record.pt/rss/", "pt", featured=True,
-           include_urls=r"/futebol/"),
+           enabled=False, skip_urls=r"_DN-\d+\.html"),
+    Source("abola", "A Bola", "https://www.abola.pt/rss-articles.xml", "pt",
+           enabled=False, featured=True, include_urls=r"/noticias/"),
+    Source("record", "Record", "https://www.record.pt/rss/", "pt",
+           enabled=False, featured=True, include_urls=r"/futebol/"),
 )
 
 SOURCE_BY_KEY: dict[str, Source] = {s.key: s for s in SOURCES}
@@ -117,15 +121,11 @@ LANGUAGES: dict[str, str] = {
     "ru": "🇷🇺 Русские источники",
     "en": "🇬🇧 Другие англоязычные источники",
     "es": "🇪🇸 Испанские источники",
-    "it": "🇮🇹 Итальянские источники",
-    "de": "🇩🇪 Немецкие источники",
-    "fr": "🇫🇷 Французские источники",
 }
 LANGUAGE_CONTROLS = {code: label for code, label in LANGUAGES.items()
                      if any(s.lang == code and s.enabled and not s.featured for s in SOURCES)}
 LANGUAGE_NAMES: dict[str, str] = {
-    "ru": "русские", "en": "другие англоязычные", "es": "испанские", "it": "итальянские",
-    "de": "немецкие", "fr": "французские",
+    "ru": "русские", "en": "другие англоязычные", "es": "испанские",
 }
 
 if len(SOURCE_BY_KEY) != len(SOURCES):  # pragma: no cover - guards against copy-paste errors

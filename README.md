@@ -137,17 +137,13 @@
 
 | Язык | Включены по умолчанию | Дополнительные ленты |
 |---|---|---|
-| 🇷🇺 Русские | Sports.ru, Чемпионат, Спорт-Экспресс, Soccer.ru, Рамблер Спорт | |
+| 🇷🇺 Русские | Чемпионат, Soccer.ru, Рамблер Спорт | |
 | 🇬🇧 Англоязычные | ESPN FC (АПЛ), BBC Sport, Sky Sports Football, The Athletic, Дэвид Орнштейн, Фабрицио Романо, GOAL, Transfermarkt, Daily Mail, B/R Football, SPORTbible | The Guardian, CBS Sports, Football Italia, Football España, Get French Football News, Bulinews |
 | 🇪🇸 Испанские | Marca, AS, Mundo Deportivo, Sport | |
-| 🇮🇹 Итальянские | La Gazzetta dello Sport, Corriere dello Sport, Tuttosport, Джанлука Ди Марцио | Sky Sport Italia, Альфредо Педулла |
-| 🇩🇪 Немецкие | Kicker, Bild, SPORT1 | |
-| 🇫🇷 Французские | L'Équipe | Foot Mercato, RMC Sport |
-| 🇵🇹 Португальские | A Bola, Record | |
 
-Романо подключён через публичную веб-ленту его Telegram-канала, Орнштейн — через персональный RSS The Athletic. У Ди Марцио и Педуллы подключены RSS их сайтов.
+Романо подключён через публичную веб-ленту его Telegram-канала, Орнштейн — через персональный RSS The Athletic.
 
-- **Новости:** RSS/Atom, новостные карты GOAL и SPORT1, JSON ESPN FC и публичная веб-лента Telegram Романо.
+- **Новости:** RSS/Atom, новостная карта GOAL, JSON ESPN FC и публичная веб-лента Telegram Романо.
 - **Матчи:** открытое API ESPN (ключ не нужен).
 - **Добавить источник:** допиши строку `Source(...)` в [bot/sources.py](bot/sources.py) и перезапусти бота. Новый источник при первой загрузке молча запоминает свои текущие новости, поэтому лавины не будет.
 - **Отключить источник:** установи `enabled=False` в его строке и перезапусти бота. Его материалы пропадут из очереди, последних новостей и поиска фото.

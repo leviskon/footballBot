@@ -92,7 +92,7 @@ def test_card_maker_end_to_end(tmp_path):
         )
         now = int(kickoff.timestamp())
         await db.add_news([NewsRecord(
-            id="r", source="sportsru", lang="ru", url="https://news.example/report",
+            id="r", source="championat", lang="ru", url="https://news.example/report",
             title="Германия обыграла Нидерланды", summary="", published_at=now + 7200,
             fetched_at=now + 7200, status=NewsStatus.SENT)])
         http = FakeHttp({"https://l.example/ger.png": png((0, 0, 0, 255)),
@@ -129,8 +129,8 @@ def test_related_photo_comes_from_another_outlet(tmp_path):
         blocked = story("c", "championat", "https://championat.example/1")
         await db.add_news([
             blocked,
-            story("s", "sportsru", "https://sports.example/1", "https://img.example/s.jpg", 60),
-            story("x", "sportexpress", "https://sportexpress.example/1", "https://img.example/x.jpg", 30,
+            story("s", "soccerru", "https://soccer.example/1", "https://img.example/s.jpg", 60),
+            story("x", "rambler", "https://rambler.example/1", "https://img.example/x.jpg", 30,
                   title="Сафонов сыграет против «Ниццы» в субботу"),
         ])
         http = FakeHttp({"https://img.example/s.jpg": png((1, 2, 3, 255), (800, 450)),
