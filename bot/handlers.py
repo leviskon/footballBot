@@ -334,13 +334,14 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
         photo = None
         try:
             if cover and record is not None:
-                generate = app.news_covers.available and (await app.settings.get()).ai_covers
-                if generate:
-                    await _set_text(target, "🎨 Готовлю иллюстрацию для обложки…")
+                await _set_text(target, "📷 Ищу фото по новости…")
                 headline, _ = parse_post(post.text)
-                data = await app.news_covers.make(record, headline, generate=generate)
-                if data:
-                    photo = BufferedInputFile(data, "futera-cover.jpg")
+                picture = await app.photos.for_news(record, post.images)
+                if picture is not None:
+                    data = await app.news_covers.make(record, headline, picture.data)
+                    if data:
+                        photo = BufferedInputFile(data, "futera-cover.jpg")
+                        signature = _with_credit(signature, picture.credit)
             elif match_info is not None:
                 photo = BufferedInputFile(await app.cards.make(*match_info), "result.jpg")
             elif message.photo:
@@ -358,8 +359,6 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
                 with contextlib.suppress(TelegramBadRequest):
                     await target.delete()
                 return
-        if cover:
-            keyboard = post_keyboard(news_id=news_id, publish=app.channel is not None)
         await _set_text(target, render_post(post.text, signature), keyboard)
     finally:
         _writing.discard(key)
@@ -460,13 +459,6 @@ async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAct
         if isinstance(message, Message):
             await _edit_markup(message, settings_keyboard(settings))
         return
-    elif kind == "flag" and value == "ai_covers":
-        if not app.news_covers.available and not (await app.settings.get()).ai_covers:
-            await callback.answer("Для генерации обложек нужен ключ Gemini API.", show_alert=True)
-            return
-        settings = await app.settings.update(lambda s: setattr(s, "ai_covers", not s.ai_covers))
-        enabled = settings.ai_covers
-        label = "ИИ-обложки"
     else:
         await callback.answer()
         return

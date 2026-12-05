@@ -14,7 +14,6 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 _TOKEN_RE = re.compile(r"\d{5,}:[A-Za-z0-9_-]{30,}")
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
-DEFAULT_GEMINI_IMAGE_MODEL = "gemini-3.1-flash-lite-image"
 
 
 class ConfigError(Exception):
@@ -44,7 +43,6 @@ class Config:
     post_signature: str = ""
     card_brand: str = ""
     channel_id: int | str | None = None  # «@username» or «-100…»
-    gemini_image_model: str = DEFAULT_GEMINI_IMAGE_MODEL
 
 
 def _env(name: str) -> str:
@@ -191,5 +189,4 @@ def load_config(*, require_token: bool = True) -> Config:
         post_signature=_env("POST_SIGNATURE").replace("\\n", "\n"),
         card_brand=_env("CARD_BRAND"),
         channel_id=_parse_channel(_env("CHANNEL_ID")),
-        gemini_image_model=_env("GEMINI_IMAGE_MODEL") or DEFAULT_GEMINI_IMAGE_MODEL,
     )

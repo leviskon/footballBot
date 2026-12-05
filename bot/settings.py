@@ -22,11 +22,10 @@ class BotSettings:
     digest: bool = True
     paused: bool = False
     featured_news: bool = True
-    ai_covers: bool = False
 
     def copy(self) -> BotSettings:
         return BotSettings(set(self.categories), set(self.langs), self.results, self.digest,
-                           self.paused, self.featured_news, self.ai_covers)
+                           self.paused, self.featured_news)
 
     def source_enabled(self, source: Source) -> bool:
         return self.featured_news if source.featured else source.lang in self.langs
@@ -39,7 +38,6 @@ class BotSettings:
             "digest": self.digest,
             "paused": self.paused,
             "featured_news": self.featured_news,
-            "ai_covers": self.ai_covers,
         }
 
     @classmethod
@@ -51,7 +49,7 @@ class BotSettings:
             settings.categories = {k for k in data["categories"] if k in ALL_CATEGORY_KEYS}
         if isinstance(data.get("langs"), list):
             settings.langs = {k for k in data["langs"] if k in LANGUAGES}
-        for name in ("results", "digest", "paused", "featured_news", "ai_covers"):
+        for name in ("results", "digest", "paused", "featured_news"):
             if isinstance(data.get(name), bool):
                 setattr(settings, name, data[name])
         return settings

@@ -144,9 +144,7 @@ def settings_keyboard(settings: BotSettings) -> InlineKeyboardMarkup:
                    callback_data=SettingsAction(kind="flag", value="results"))
     builder.button(text=f"{_mark(settings.digest)} 📅 Анонс дня",
                    callback_data=SettingsAction(kind="flag", value="digest"))
-    builder.button(text=f"{_mark(settings.ai_covers)} 🎨 ИИ-обложки (платный Gemini API)",
-                   callback_data=SettingsAction(kind="flag", value="ai_covers"))
     builder.button(text="Готово", callback_data=SettingsAction(kind="close", value="-"))
 
-    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1, 1)
+    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1)
     return builder.as_markup()

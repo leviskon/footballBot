@@ -1,17 +1,4 @@
-"""Finding a picture for a news post.
-
-Some sites block pictures for servers abroad (Championat answers with a 1×1 pixel, Sport-
-Express with 403), so a post's picture is looked for step by step:
-
-1. the article's own picture and the one from the RSS item (passed in by the caller);
-2. the same story told by another outlet (the bot's duplicate detection);
-3. the person from the title («Жозе Моуринью: …»): another fresh story about them from the
-   bot's database, else their photo from Wikipedia (free licence, credited in the caption);
-4. the other players, coaches and clubs the news mentions, the same way.
-
-Hosts that failed to give a picture are skipped for a while, so a post does not wait for
-the same blocked site again and again.
-"""
+"""Use a news article's photo or look for other coverage of the same story."""
 
 from __future__ import annotations
 
@@ -19,99 +6,56 @@ import asyncio
 import logging
 import re
 import time
-from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from calendar import timegm
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import feedparser
 
 from .cards import to_jpeg
-from .catalog import EXTRA_TEAM_NAMES, STARS, CATEGORIES
 from .net import FetchError, HttpClient
 from .sources import is_telegram_source
 from .storage import NewsRecord, Storage
-from .textutil import fold, html_to_text, same_story, truncate
+from .textutil import html_to_text, is_http_url, same_story, similarity, title_fingerprint, url_key
 from .writer import extract_image
 
 log = logging.getLogger(__name__)
 
 TIMEOUT_SEC = 15
-RELATED_WINDOW_SEC = 12 * 3600  # other outlets' versions of a story
-SUBJECT_WINDOW_SEC = 48 * 3600  # other stories about the same person or club
-MAX_DOWNLOADS = 3  # pages tried per step, so a post never waits too long
-WIKI_CACHE_SIZE = 300
+RELATED_WINDOW_SEC = 12 * 3600
+SEARCH_WINDOW_SEC = 3 * 86400
+SEARCH_FEED = "https://www.bing.com/news/search"
+MAX_DOWNLOADS = 3
 IMAGE_TIMEOUT_SEC = 8
 BAD_HOST_SEC = 30 * 60
-# Wikimedia asks API clients to identify themselves instead of posing as a browser.
-WIKI_HEADERS = {"User-Agent": "FootballNewsBot/1.0 (Telegram channel helper; python-aiohttp)"}
-
-STAR_NAMES = frozenset(e.name for e in STARS.entities)
-_TEAM_WORDS = frozenset(
-    fold(name) for name in [*EXTRA_TEAM_NAMES.values(),
-                            *(e.name for c in CATEGORIES if c is not STARS for e in c.entities)]
-)
-# Words that open a title like a name but are not the person the news is about.
-_NOT_A_SUBJECT = frozenset(fold(w) for w in (
-    "Источник", "Источники", "СМИ", "Инсайдер", "Официально", "Слух", "Слухи", "Видео", "Фото",
-    "Инфографика", "Статистика", "Прогноз", "Трансферы", "Мнение", "Опрос", "Эксперт", "Агент",
-    "Журналист", "Чемпионат", "Лига", "Матч", "Тренер", "Президент", "Клуб", "Сборная",
-    # insiders and journalists: news cite them, the photo should show the subject
-    "Романо", "Ди Марцио", "Педулла", "Орнстейн", "Плеттенберг", "Фальк", "Джейкобс",
-    "Моретто", "Ромеро", "Скира", "Галетти", "Окинс", "Ауна", "Конур", "Таволиери", "Шет",
-    "Джойс", "Стоун", "Romano", "Ornstein", "Di Marzio", "Plettenberg",
-))
-_TITLE_PERSON_RE = re.compile(
-    r"^\s*((?:[A-ZА-ЯЁ][\w'’\-]+\s+){0,2}[A-ZА-ЯЁ][\w'’\-]+)\s*(?::|—|–|\s-\s)")
 
 
 @dataclass(frozen=True, slots=True)
 class Picture:
     data: bytes  # JPEG
-    credit: str = ""  # attribution the licence requires (Wikimedia photos)
-
-
-def title_person(title: str) -> str | None:
-    """«Жозе Моуринью: …», «Лангович — о Батракове» → the person the news is about."""
-    match = _TITLE_PERSON_RE.match(title)
-    if not match:
-        return None
-    name = match.group(1)
-    words = {fold(w) for w in name.split()}
-    if fold(name) in _NOT_A_SUBJECT or words & _NOT_A_SUBJECT or fold(name) in _TEAM_WORDS:
-        return None
-    return name
+    credit: str = ""
 
 
 def _host(url: str) -> str:
     return urlsplit(url).netloc.lower()
 
 
-def _stem(word: str) -> str:
-    word = fold(word)
-    return word[:5] if len(word) > 5 else word
-
-
-def _mentions(text: str, name: str) -> bool:
-    """Whether ``text`` mentions ``name`` (by the stem of its last word: «Моуринью» in
-    «Моуринью», «Батракова» for «Батраков»)."""
-    words = name.split()
-    return bool(words) and _stem(words[-1]) in fold(text)
-
-
-def _credit(meta: dict) -> str:
-    def value(key: str) -> str:
-        item = meta.get(key) or {}
-        return html_to_text(str(item.get("value") or "")).replace("\n", " ").strip()
-
-    artist = truncate(value("Artist"), 60) or "неизвестный автор"
-    licence = value("LicenseShortName")
-    return f"📷 {artist} / Wikimedia Commons" + (f", {licence}" if licence else "")
+def _search_result_url(link: str) -> str | None:
+    if not is_http_url(link):
+        return None
+    parts = urlsplit(link)
+    if parts.hostname in {"bing.com", "www.bing.com"}:
+        if parts.path != "/news/apiclick.aspx":
+            return None
+        link = parse_qs(parts.query).get("url", [""])[0]
+    return link if is_http_url(link) else None
 
 
 class PhotoFinder:
     def __init__(self, http: HttpClient, db: Storage) -> None:
         self._http = http
         self._db = db
-        self._wiki: OrderedDict[str, Picture | None] = OrderedDict()
         # hosts that gave no usable picture (a timeout, a 1×1 pixel, 403…) → skip until
         self._bad_hosts: dict[str, float] = {}
         self._strikes: dict[str, int] = {}  # failures in a row per host
@@ -162,7 +106,7 @@ class PhotoFinder:
         except FetchError:
             self._host_failed(story.url)
             return None
-        return await self.download(extract_image(html, story.url))
+        return await self.download(extract_image(html, story.url), headers={"Referer": story.url})
 
     async def _first_photo(self, stories: Iterable[NewsRecord]) -> tuple[bytes, NewsRecord] | None:
         tried = 0
@@ -195,78 +139,72 @@ class PhotoFinder:
             return Picture(found[0])
         return None
 
-    async def same_subject(self, record: NewsRecord, subjects: Sequence[str]) -> Picture | None:
-        """A fresh story from another outlet about one of ``subjects`` (people or clubs)."""
-        if not subjects:
+    async def _web_story(self, record: NewsRecord) -> Picture | None:
+        query = " ".join(record.title.split())[:180]
+        if not query:
             return None
-        stories = [r for r in await self._db.news_between(
-                       record.published_at - SUBJECT_WINDOW_SEC,
-                       record.published_at + RELATED_WINDOW_SEC, limit=1000)
-                   if r.id != record.id and r.source != record.source and r.relevant]
-        for subject in subjects:
-            # the subject must lead the other story too, so its photo most likely shows them
-            matching = [r for r in stories
-                        if subject in r.entities[:2] or _mentions(r.title[:60], subject)]
-            matching.sort(key=lambda r: abs(r.published_at - record.published_at))
-            found = await self._first_photo(matching)
-            if found:
-                log.info("Фото для «%s»: новость про «%s» у %s", record.title, subject,
-                         found[1].source)
-                return Picture(found[0])
-        return None
 
-    async def wikipedia(self, record: NewsRecord, people: Sequence[str]) -> Picture | None:
-        """The photo of one of ``people`` from their Wikipedia article."""
-        for name in list(dict.fromkeys(p for p in people if p))[:2]:
-            picture = await self._wiki_person(name)
+        async def search(text: str) -> list:
+            feed_url = f"{SEARCH_FEED}?{urlencode({'format': 'rss', 'q': text})}"
+            try:
+                feed = await self._http.fetch_text(feed_url, timeout=6)
+            except FetchError as exc:
+                log.info("Поиск фото в Bing News недоступен: %s", exc)
+                return []
+            return feedparser.parse(feed.encode("utf-8")).entries[:20]
+
+        # Bing can miss recent coverage when queried with a long, verbatim headline.
+        names = list(dict.fromkeys(
+            word for word in re.findall(r"\b\w+\b", query)
+            if len(word) > 1 and word[0].isupper()
+        ))[:6]
+        keywords = " ".join(names)
+        queries = [query]
+        if len(names) >= 2 and keywords != query:
+            queries.append(keywords)
+        results = await asyncio.gather(*(search(text) for text in queries))
+
+        fingerprint = record.fingerprint or title_fingerprint(record.title)
+        seen = {url_key(record.url)}
+        candidates: list[tuple[float, str]] = []
+        for entry in (entry for entries in results for entry in entries):
+            url = _search_result_url(entry.get("link") or "")
+            if not url:
+                continue
+            key = url_key(url)
+            if key in seen:
+                continue
+            published = entry.get("published_parsed")
+            if published and record.published_at:
+                if abs(timegm(published) - record.published_at) > SEARCH_WINDOW_SEC:
+                    continue
+            title = title_fingerprint(html_to_text(entry.get("title") or ""))
+            if same_story(fingerprint, title):
+                candidates.append((similarity(fingerprint, title), url))
+                seen.add(key)
+
+        async def from_article(url: str) -> Picture | None:
+            try:
+                async with asyncio.timeout(IMAGE_TIMEOUT_SEC):
+                    html = await self._http.fetch_text(url, timeout=5)
+                    photo = await self.download(extract_image(html, url), headers={"Referer": url})
+            except (FetchError, TimeoutError):
+                return None
+            if photo:
+                return Picture(photo, f"📷 Фото: {urlsplit(url).hostname}")
+            return None
+
+        candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+        pictures = await asyncio.gather(*(from_article(url) for _, url in candidates[:MAX_DOWNLOADS]))
+        for picture in pictures:
             if picture:
-                log.info("Фото для «%s»: Википедия, %s", record.title, name)
+                log.info("Фото из интернет-поиска для «%s»: %s", record.title, picture.credit)
                 return picture
         return None
 
-    async def _wiki_person(self, name: str) -> Picture | None:
-        if name in self._wiki:
-            self._wiki.move_to_end(name)
-            return self._wiki[name]
-        try:
-            picture = await self._wiki_lookup(name)
-        except (FetchError, KeyError, IndexError, TypeError, AttributeError) as exc:
-            log.info("Википедия не нашла фото «%s»: %s", name, exc)
-            return None  # not cached: a network error may pass
-        self._wiki[name] = picture
-        if len(self._wiki) > WIKI_CACHE_SIZE:
-            self._wiki.popitem(last=False)
-        return picture
-
-    async def _wiki_lookup(self, name: str) -> Picture | None:
-        cyrillic = bool(re.search(r"[а-яё]", name, re.IGNORECASE))
-        api = f"https://{'ru' if cyrillic else 'en'}.wikipedia.org/w/api.php"
-        found = await self._http.fetch_json(api, params={
-            "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"{name} {'футбол' if cyrillic else 'football'}", "gsrlimit": "3",
-            "prop": "pageimages", "piprop": "name", "pilicense": "free",
-        }, headers=WIKI_HEADERS)
-        pages = sorted((found.get("query") or {}).get("pages", {}).values(),
-                       key=lambda p: p.get("index", 99))
-        page = next((p for p in pages if _mentions(p.get("title", ""), name)), None)
-        if page is None or not page.get("pageimage"):
-            return None
-        info = await self._http.fetch_json(api, params={
-            "action": "query", "format": "json", "titles": f"File:{page['pageimage']}",
-            "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": "1280",
-            "iiextmetadatafilter": "Artist|LicenseShortName",
-        }, headers=WIKI_HEADERS)
-        image = next(iter(info["query"]["pages"].values()))["imageinfo"][0]
-        data = await self.download(image.get("thumburl") or image.get("url"), headers=WIKI_HEADERS)
-        if not data:
-            return None
-        return Picture(data, _credit(image.get("extmetadata") or {}))
-
-    # ------------------------------------------------------------------ chain
-
     async def for_news(self, record: NewsRecord, images: Sequence[str] | None = None
                        ) -> Picture | None:
-        """The best available picture for a news post (see the module docstring).
+        """Try the original article, known duplicates, then search the web for the story.
 
         ``images`` are the article's own pictures; without them the article page is read
         here, so the search can run while the post is being written."""
@@ -281,29 +219,16 @@ class PhotoFinder:
                 except FetchError:
                     pass
         for url in images:
-            photo = await self.download(url)
+            photo = await self.download(url, headers={"Referer": record.url})
             if photo:
                 return Picture(photo)
-        hero = title_person(record.title)
-        stars = [e for e in record.entities if e in STAR_NAMES and e != hero]
-        clubs = [e for e in record.entities if e not in STAR_NAMES]
-        steps: list[Callable[[], Awaitable[Picture | None]]] = [
-            lambda: self.same_story(record),
-            # the person from the title comes first, even if only Wikipedia has their photo:
-            # «Данилов: мечтаю закрыть Мбаппе» must not get a photo of Mbappé
-            lambda: self.same_subject(record, [hero] if hero else []),
-            lambda: self.wikipedia(record, [hero] if hero else []),
-            lambda: self.same_subject(record, stars + clubs),
-            lambda: self.wikipedia(record, stars),
-        ]
-        for step in steps:
-            try:
-                picture = await step()
-            except Exception:
-                log.exception("Ошибка при поиске фото")
-                continue
-            if picture:
-                return picture
-        log.info("Пост без фото: «%s» — ни у статьи, ни у других сайтов, ни в Википедии",
-                 record.title)
-        return None
+        try:
+            async with asyncio.timeout(IMAGE_TIMEOUT_SEC):
+                picture = await self.same_story(record)
+        except TimeoutError:
+            picture = None
+        if picture is None:
+            picture = await self._web_story(record)
+        if picture is None:
+            log.info("Подходящее фото для «%s» не найдено", record.title)
+        return picture

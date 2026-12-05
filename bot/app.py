@@ -71,8 +71,7 @@ class App:
         self.photos = PhotoFinder(http, db)
         self.channel = Channel(bot, config.channel_id) if config.channel_id else None
         self.cards = CardMaker(http, db, self.writer, self.photos, brand=config.card_brand)
-        self.news_covers = NewsCoverMaker(http, token=config.gemini_token,
-                                          model=config.gemini_image_model, brand=config.card_brand)
+        self.news_covers = NewsCoverMaker(brand=config.card_brand)
         self.started_at = time.time()
         self.bot_username = ""
         self._news_lock = asyncio.Lock()
