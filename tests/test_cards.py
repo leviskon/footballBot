@@ -130,7 +130,7 @@ def test_related_photo_comes_from_another_outlet(tmp_path):
         await db.add_news([
             blocked,
             story("s", "sportsru", "https://sports.example/1", "https://img.example/s.jpg", 60),
-            story("x", "matchtv", "https://matchtv.example/1", "https://img.example/x.jpg", 30,
+            story("x", "sportexpress", "https://sportexpress.example/1", "https://img.example/x.jpg", 30,
                   title="Сафонов сыграет против «Ниццы» в субботу"),
         ])
         http = FakeHttp({"https://img.example/s.jpg": png((1, 2, 3, 255), (800, 450)),

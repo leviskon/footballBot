@@ -10,6 +10,8 @@ from typing import Any
 
 import aiosqlite
 
+from .sources import SOURCES
+
 SCHEMA_VERSION = 2
 
 _SCHEMA = """
@@ -53,6 +55,15 @@ CREATE TABLE IF NOT EXISTS kv (
 """
 
 _SQLITE_MAX_PARAMS = 900
+_DISABLED_SOURCES = frozenset(source.key for source in SOURCES if not source.enabled)
+
+
+def _source_filter(excluded_sources: Iterable[str] = ()) -> tuple[str, tuple[str, ...]]:
+    keys = tuple(sorted(_DISABLED_SOURCES.union(excluded_sources)))
+    return (f"source NOT IN ({','.join('?' for _ in keys)})" if keys else "1"), keys
+
+
+_ACTIVE_SOURCE_SQL, _DISABLED_SOURCE_KEYS = _source_filter()
 
 
 class NewsStatus:
@@ -215,19 +226,25 @@ class Storage:
         )
         return NewsRecord.from_row(rows[0]) if rows else None
 
-    async def recent_fingerprints(self, since: int) -> list[tuple[str, str, frozenset[str]]]:
+    async def recent_fingerprints(self, since: int, *, excluded_sources: Iterable[str] = ()
+                                  ) -> list[tuple[str, str, frozenset[str]]]:
+        source_sql, excluded = _source_filter(excluded_sources)
         rows = await self._db.execute_fetchall(
             "SELECT id, lang, fingerprint FROM news "
-            "WHERE relevant = 1 AND published_at >= ? AND status IN (?, ?, ?, ?)",
-            (since, NewsStatus.PENDING, NewsStatus.SENT, NewsStatus.SKIPPED, NewsStatus.DUPLICATE),
+            "WHERE relevant = 1 AND published_at >= ? AND status IN (?, ?, ?, ?) "
+            f"AND (status = ? OR {source_sql})",
+            (since, NewsStatus.PENDING, NewsStatus.SENT, NewsStatus.SKIPPED, NewsStatus.DUPLICATE,
+             NewsStatus.SENT, *excluded),
         )
         return [(row["id"], row["lang"], frozenset(row["fingerprint"].split())) for row in rows]
 
-    async def pending_news(self, limit: int) -> list[NewsRecord]:
+    async def pending_news(self, limit: int, *, excluded_sources: Iterable[str] = ()
+                           ) -> list[NewsRecord]:
+        source_sql, excluded = _source_filter(excluded_sources)
         rows = await self._db.execute_fetchall(
-            f"SELECT {_NEWS_COLUMNS} FROM news WHERE status = ? "
+            f"SELECT {_NEWS_COLUMNS} FROM news WHERE status = ? AND {source_sql} "
             "ORDER BY published_at ASC, fetched_at ASC LIMIT ?",
-            (NewsStatus.PENDING, limit),
+            (NewsStatus.PENDING, *excluded, limit),
         )
         return [NewsRecord.from_row(row) for row in rows]
 
@@ -251,15 +268,17 @@ class Storage:
         )
 
     async def latest_news(self, limit: int, categories: set[str], *,
-                          since: int = 0) -> list[NewsRecord]:
+                          since: int = 0, excluded_sources: Iterable[str] = ()) -> list[NewsRecord]:
         """Most recent relevant stories not delivered yet (newest first) in the given categories.
 
         Already sent stories are left out, so asking twice never shows the same news again.
         """
+        source_sql, excluded = _source_filter(excluded_sources)
         rows = await self._db.execute_fetchall(
             f"SELECT {_NEWS_COLUMNS} FROM news WHERE relevant = 1 AND status IN (?, ?) "
-            "AND published_at >= ? ORDER BY published_at DESC LIMIT 300",
-            (NewsStatus.PENDING, NewsStatus.SKIPPED, since),
+            f"AND published_at >= ? AND {source_sql} "
+            "ORDER BY published_at DESC LIMIT 300",
+            (NewsStatus.PENDING, NewsStatus.SKIPPED, since, *excluded),
         )
         result: list[NewsRecord] = []
         for row in rows:
@@ -270,17 +289,19 @@ class Storage:
                     break
         return result
 
-    async def count_news(self, *, status: str, since: int | None = None) -> int:
-        if since is None:
-            rows = await self._db.execute_fetchall(
-                "SELECT COUNT(*) AS n FROM news WHERE status = ?", (status,)
-            )
-        else:
+    async def count_news(self, *, status: str, since: int | None = None,
+                         excluded_sources: Iterable[str] = ()) -> int:
+        sql = "SELECT COUNT(*) AS n FROM news WHERE status = ?"
+        params: list[str | int] = [status]
+        if status == NewsStatus.PENDING:
+            source_sql, excluded = _source_filter(excluded_sources)
+            sql += f" AND {source_sql}"
+            params.extend(excluded)
+        if since is not None:
             column = "sent_at" if status == NewsStatus.SENT else "fetched_at"
-            rows = await self._db.execute_fetchall(
-                f"SELECT COUNT(*) AS n FROM news WHERE status = ? AND {column} >= ?",
-                (status, since),
-            )
+            sql += f" AND {column} >= ?"
+            params.append(since)
+        rows = await self._db.execute_fetchall(sql, params)
         return int(rows[0]["n"])
 
     # -------------------------------------------------------------------- matches
@@ -311,10 +332,11 @@ class Storage:
         return (rows[0]["league"], int(rows[0]["kickoff"])) if rows else None
 
     async def news_between(self, since: int, until: int, limit: int = 300) -> list[NewsRecord]:
-        """Stories published in a time window, newest first (any status)."""
+        """Stories from active sources published in a time window, newest first."""
         rows = await self._db.execute_fetchall(
             f"SELECT {_NEWS_COLUMNS} FROM news WHERE published_at BETWEEN ? AND ? "
-            "ORDER BY published_at DESC LIMIT ?", (since, until, limit))
+            f"AND {_ACTIVE_SOURCE_SQL} ORDER BY published_at DESC LIMIT ?",
+            (since, until, *_DISABLED_SOURCE_KEYS, limit))
         return [NewsRecord.from_row(row) for row in rows]
 
     async def count_matches_sent(self, since: int) -> int:

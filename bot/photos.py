@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from .cards import to_jpeg
 from .catalog import EXTRA_TEAM_NAMES, STARS, CATEGORIES
 from .net import FetchError, HttpClient
+from .sources import is_telegram_source
 from .storage import NewsRecord, Storage
 from .textutil import fold, html_to_text, same_story, truncate
 from .writer import extract_image
@@ -154,7 +155,7 @@ class PhotoFinder:
         """The picture of a stored story: the one from the feed (a single quick download),
         else the page's own."""
         photo = await self.download(story.image or None)
-        if photo or not self._host_ok(story.url):
+        if photo or is_telegram_source(story.source) or not self._host_ok(story.url):
             return photo
         try:
             html = await self._http.fetch_text(story.url, timeout=TIMEOUT_SEC)
@@ -271,7 +272,7 @@ class PhotoFinder:
         here, so the search can run while the post is being written."""
         if images is None:
             images = [record.image] if record.image else []
-            if self._host_ok(record.url):
+            if not is_telegram_source(record.source) and self._host_ok(record.url):
                 try:
                     html = await self._http.fetch_text(record.url, timeout=TIMEOUT_SEC)
                     page_image = extract_image(html, record.url)

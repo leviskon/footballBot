@@ -27,7 +27,7 @@ from .keyboards import (
 )
 from .notifier import DeliveryError
 from .render import fit_post, render_day, render_post, render_result
-from .sources import LANGUAGE_NAMES, LANGUAGES
+from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
 from .writer import LLMError, Post
@@ -442,7 +442,7 @@ async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAct
         if enabled:
             await app.matches.forget_league(value)
         label = CATEGORY_BY_KEY[value].name
-    elif kind == "lang" and value in LANGUAGES:
+    elif kind == "lang" and value in LANGUAGE_CONTROLS:
         settings = await app.settings.update(lambda s: s.langs.symmetric_difference_update({value}))
         enabled = value in settings.langs
         if enabled:
@@ -452,6 +452,12 @@ async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAct
         settings = await app.settings.update(lambda s: setattr(s, value, not getattr(s, value)))
         enabled = getattr(settings, value)
         label = "Итоги матчей" if value == "results" else "Анонс дня"
+    elif kind == "flag" and value == "featured_news":
+        await callback.answer()
+        settings = await app.toggle_featured_news()
+        if isinstance(message, Message):
+            await _edit_markup(message, settings_keyboard(settings))
+        return
     else:
         await callback.answer()
         return

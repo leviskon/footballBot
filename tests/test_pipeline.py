@@ -1,21 +1,24 @@
 """End-to-end tests of the news and match pipelines with fake network clients."""
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
 from html import escape
 
+import pytest
+
 from bot.access import Access
 from bot.classifier import Classifier
 from bot.espn import Match, TeamScore
 from bot.matches import MatchService
 from bot.net import FeedResponse, FetchError
-from bot.news import MAX_DELIVERY_ATTEMPTS, NewsCollector, parse_feed
+from bot.news import FeedError, MAX_DELIVERY_ATTEMPTS, NewsCollector, parse_feed
 from bot.settings import BotSettings, SettingsStore
-from bot.sources import Source
-from bot.storage import NewsStatus, Storage
+from bot.sources import SOURCE_BY_KEY, Source
+from bot.storage import NewsRecord, NewsStatus, Storage
 
 RU = Source("ru1", "Тест RU", "https://ru.example/rss", "ru")
 RU2 = Source("ru2", "Тест RU 2", "https://ru2.example/rss", "ru")
@@ -31,6 +34,14 @@ def rss(*items: tuple[str, str, float]) -> bytes:
     )
     return f'<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>' \
            f"<title>t</title>{body}</channel></rss>".encode()
+
+
+def telegram_post(post_id: int, content: str, stamp: float, *, channel="FabrizioRomanoTG") -> str:
+    published = datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+    return (f'<div class="tgme_widget_message js-widget_message" data-post="{channel}/{post_id}">'
+            f'<div class="tgme_widget_message_text">{content}</div>'
+            f'<div><a class="tgme_widget_message_date"><time datetime="{published}">09:00</time>'
+            '</a></div></div>')
 
 
 class FakeHttp:
@@ -163,6 +174,144 @@ def test_failing_source_backs_off(tmp_path):
         report = await collector.collect()  # still backing off → not even requested
         assert report.sources_failed == 0 and report.sources_ok == 1
         await db.close()
+
+    run(scenario())
+
+
+def test_romano_channel_uses_post_text_date_and_permalink():
+    now = int(time.time())
+    content = ('<b>🚨 Real Madrid &amp; Endrick</b><br/><br/>'
+               'AC Milan asked about a loan. <a href="https://t.co/test">https://t.co/test</a><br/>'
+               '— Fabrizio Romano (<a href="https://t.me/FabrizioRomano">@FabrizioRomano</a>)')
+    page = telegram_post(21, content, now - 60)
+    page += telegram_post(22, "📺 New YouTube Video Uploaded!<br>News from Barcelona", now)
+    page += telegram_post(23, "Arsenal news", now, channel="AnotherChannel")
+    page += telegram_post(24, "<a href='https://example.org'>https://example.org</a>", now)
+    [item] = parse_feed(SOURCE_BY_KEY["romano"], page.encode(), "text/html", now)
+    assert item.published_at == now - 60
+    assert item.url == "https://t.me/FabrizioRomanoTG/21"
+    assert item.title == "🚨 Real Madrid & Endrick"
+    assert item.summary == "🚨 Real Madrid & Endrick\nAC Milan asked about a loan."
+    [edited] = parse_feed(SOURCE_BY_KEY["romano"],
+                          telegram_post(21, "Edited news", now).encode(), "text/html", now)
+    assert edited.id == item.id
+    with pytest.raises(FeedError):
+        parse_feed(SOURCE_BY_KEY["romano"], b"<html>Service unavailable</html>", "text/html", now)
+
+
+def test_record_keeps_football_entries_with_escaped_cdata():
+    now = int(time.time())
+    body = rss(
+        ("<![CDATA[ Sporting bate o Benfica ]]> ", "https://www.record.pt/futebol/1", now),
+        ("<![CDATA[ Lakers vencem Spurs ]]> ", "https://www.record.pt/basquetebol/2", now),
+    )
+    [item] = parse_feed(SOURCE_BY_KEY["record"], body, "application/rss+xml", now)
+    assert item.title == "Sporting bate o Benfica"
+    assert item.published_at == now
+
+
+def test_bleacher_report_uses_its_world_football_tag():
+    now = int(time.time())
+    body = rss(("Chelsea sign a defender", "https://bleacherreport.com/articles/1", now),
+               ("NFL Roundup", "https://bleacherreport.com/articles/2", now))
+    body = body.replace(b"<item>", b"<item><category>World Football</category>", 1)
+    [item] = parse_feed(SOURCE_BY_KEY["brfootball"], body, "application/rss+xml", now)
+    assert item.title == "Chelsea sign a defender"
+
+
+def test_news_sitemap_uses_publication_date_and_football_paths():
+    now = int(time.time())
+    stamp = datetime.fromtimestamp(now - 100, timezone.utc).isoformat()
+    body = f'''<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+               xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"
+               xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+      <url><loc>https://www.sport1.de/news/fussball/1</loc><news:news>
+        <news:title>Bayern gewinnt</news:title><news:publication_date>{stamp}</news:publication_date>
+        <news:keywords>Bundesliga, Bayern</news:keywords></news:news>
+        <image:image><image:loc>https://images.example/1.jpg</image:loc></image:image></url>
+      <url><loc>https://www.sport1.de/news/darts/2</loc><news:news><news:title>Darts</news:title>
+        <news:publication_date>{stamp}</news:publication_date></news:news></url>
+      <url><loc>https://www.sport1.de/news/fussball/3</loc><lastmod>{stamp}</lastmod></url>
+    </urlset>'''
+    [item] = parse_feed(SOURCE_BY_KEY["sport1"], body.encode(), "application/xml", now)
+    assert item.title == "Bayern gewinnt" and item.published_at == now - 100
+    assert item.image == "https://images.example/1.jpg" and item.tags == ("Bundesliga", "Bayern")
+
+
+def test_espn_json_keeps_articles_and_skips_video():
+    now = int(time.time())
+    article = {
+        "type": "Story", "headline": "Arsenal agree new deal with Saka",
+        "description": "A five-year contract.",
+        "published": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+        "links": {"web": {"href": "https://www.espn.com/soccer/story/_/id/1"}},
+    }
+    headline = {**article, "type": "HeadlineNews", "headline": "Arsenal confirm Saka's new deal"}
+    body = json.dumps({"articles": [article, headline, {**article, "type": "Media"},
+                                    {"type": "Story"}]}).encode()
+    item, headline_item = parse_feed(SOURCE_BY_KEY["espn_news"], body, "application/json", now)
+    assert item.summary == article["description"] and item.published_at == now
+    assert headline_item.title == headline["headline"]
+    with pytest.raises(FeedError):
+        parse_feed(SOURCE_BY_KEY["espn_news"], b"{\"blocked\":true}", "application/json", now)
+
+
+def test_featured_sources_seed_after_upgrade_and_respect_their_switch():
+    async def scenario():
+        db = await Storage.open(":memory:")
+        try:
+            await db.set_value("settings", {"langs": ["ru"]})
+            await db.set_value("first_run_done", True)
+            await db.set_value("seeded_sources", ["skysports"])
+            sky = SOURCE_BY_KEY["skysports"]
+            ornstein = SOURCE_BY_KEY["ornstein"]
+            romano = SOURCE_BY_KEY["romano"]
+            sources = (sky, ornstein, romano, EN)
+            http = FakeHttp()
+            settings = SettingsStore(db)
+            collector = NewsCollector(http, db, settings, Classifier(), max_age_hours=3, interval=60,
+                                      sources=sources)
+            now = int(time.time())
+            http.feeds = {
+                sky.url: rss(("Arsenal agree new deal with Saka", "https://www.skysports.com/1", now)),
+                ornstein.url: rss(("Chelsea appoint a new sporting director", "https://www.nytimes.com/1", now)),
+                romano.url: telegram_post(21, "Real Madrid insist on keeping Endrick", now).encode(),
+                EN.url: rss(("Liverpool confirm signing", "https://en.example/a", now)),
+            }
+
+            first = await collector.collect()
+            assert first.sources_ok == 3 and first.seeded == 3 and first.queued == 0
+            assert sky.seed_key in await db.get_value("seeded_sources")
+
+            http.feeds[romano.url] += telegram_post(22, "Manchester United agree deal for Amorim", now).encode()
+            second = await collector.collect()
+            [record] = second.records
+            assert record.source == "romano" and record.status == NewsStatus.PENDING
+            assert (await collector.collect()).new == 0
+
+            await settings.update(lambda s: setattr(s, "featured_news", False))
+            reloaded = await SettingsStore(db).get()
+            excluded = collector.inactive_sources(reloaded)
+            assert excluded == {source.key for source in sources}
+            assert (await collector.collect()).sources_ok == 0
+            assert not await db.latest_news(5, reloaded.categories, excluded_sources=excluded)
+            assert not await db.recent_fingerprints(0, excluded_sources=excluded)
+
+            async def reject_unexpected_send(record):
+                pytest.fail(f"Disabled source delivered news: {record.source}")
+
+            async def not_paused():
+                return False
+
+            assert await collector.deliver_pending(reject_unexpected_send, is_paused=not_paused) == 0
+
+            await collector.forget_sources(featured=True)
+            await settings.update(lambda s: setattr(s, "featured_news", True))
+            http.feeds[romano.url] = telegram_post(23, "Liverpool sign a new goalkeeper", now).encode()
+            reenabled = await collector.collect()
+            assert reenabled.seeded == 1 and reenabled.queued == 0
+        finally:
+            await db.close()
 
     run(scenario())
 
@@ -342,6 +491,35 @@ def test_latest_button_never_repeats_news(tmp_path):
         await app.news_cycle()
         assert notifier.sent == first
         await db.close()
+
+    run(scenario())
+
+
+def test_disabling_source_hides_previously_collected_news():
+    async def scenario():
+        db = await Storage.open(":memory:")
+        try:
+            collector = NewsCollector(FakeHttp(), db, SettingsStore(db), Classifier(),
+                                      max_age_hours=3, interval=60)
+            assert "matchtv" not in {source.key for source in collector.sources}
+
+            enabled = NewsRecord("active", "sportsru", "ru", "https://sports.example/1",
+                                 "Новость", "", 100, 100, NewsStatus.PENDING,
+                                 categories=("epl",), relevant=True)
+            disabled = replace(enabled, id="queued", source="matchtv", url="https://matchtv.example/1")
+            delivered = replace(disabled, id="delivered", status=NewsStatus.SENT)
+            await db.add_news([enabled, disabled, delivered])
+
+            assert [story.id for story in await db.pending_news(5)] == ["active"]
+            assert [story.id for story in await db.latest_news(5, {"epl"})] == ["active"]
+            assert [story.id for story in await db.news_between(0, 200)] == ["active"]
+            assert await db.count_news(status=NewsStatus.PENDING) == 1
+            assert {story_id for story_id, _, _ in await db.recent_fingerprints(0)} == {
+                "active", "delivered",
+            }
+            assert await db.get_news("delivered") is not None
+        finally:
+            await db.close()
 
     run(scenario())
 

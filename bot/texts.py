@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from .catalog import CATEGORIES, CATEGORY_BY_KEY
 from .news import CycleReport
-from .sources import LANGUAGE_NAMES
+from .sources import FEATURED_LABEL, LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsStatus
 from .textutil import esc
 
@@ -32,9 +32,9 @@ SETTINGS_INTRO = (
     "• <b>турниры</b> — новости, итоги матчей и анонсы по ним;\n"
     "• <b>Звёзды</b> — новости о топ-игроках и тренерах, даже без упоминания клуба;\n"
     "• <b>Прочее</b> — остальные футбольные новости (кроме РПЛ, МЛС и т.п.);\n"
-    "• <b>источники по языкам</b> — русские включены сразу; английские (BBC, The Athletic, "
-    "Sky Sports…), испанские (Marca, AS…), итальянские (Gazzetta, Ди Марцио…), немецкие "
-    "(Kicker, Bild) и французские (L'Équipe, Foot Mercato…) приходят на языке оригинала;\n"
+    "• <b>источники по языкам</b> — русские включены сразу; иностранные новости приходят "
+    "на языке оригинала;\n"
+    f"• <b>{FEATURED_LABEL}</b> — отдельная подборка, включена сразу;\n"
     "• <b>итоги матчей</b> — финальный счёт, голы и удаления сразу после матча;\n"
     "• <b>анонс дня</b> — утром список матчей на сегодня."
 )
@@ -124,9 +124,10 @@ async def status(app: App) -> str:
     midnight = int(datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     sent_today = await app.db.count_news(status=NewsStatus.SENT, since=midnight)
     results_today = await app.db.count_matches_sent(midnight)
-    pending = await app.db.count_news(status=NewsStatus.PENDING)
+    excluded = app.collector.inactive_sources(settings)
+    pending = await app.db.count_news(status=NewsStatus.PENDING, excluded_sources=excluded)
 
-    active = [s for s in app.collector.sources if s.lang in settings.langs]
+    active = [s for s in app.collector.sources if s.key not in excluded]
     health = app.collector.health
     ok = [s for s in active if health[s.key].failures == 0 and health[s.key].last_ok]
     failing = [s for s in active if health[s.key].failures]
@@ -151,11 +152,12 @@ async def status(app: App) -> str:
         lines.append(f"⚠️ Не загружаются матчи: {esc(names)}")
 
     enabled = [c.name for c in CATEGORY_BY_KEY.values() if c.key in settings.categories]
-    langs = [name for lang, name in LANGUAGE_NAMES.items() if lang in settings.langs]
+    langs = [LANGUAGE_NAMES[lang] for lang in LANGUAGE_CONTROLS if lang in settings.langs]
     lines += [
         "",
         f"Темы: {esc(', '.join(enabled)) or '—'}",
         f"Языки источников: {esc(', '.join(langs)) or 'все выключены'}",
+        f"{FEATURED_LABEL}: {'вкл' if settings.featured_news else 'выкл'}",
         f"Посты пишет: {esc(' → '.join(app.writer.provider_names))}"
         if app.writer is not None else "Посты: нейросеть не подключена (нет ключа в .env)",
         f"Канал для публикации: {esc(app.channel.name)}" if app.channel is not None

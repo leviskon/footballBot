@@ -64,7 +64,7 @@ def test_photo_of_another_story_about_the_same_person(tmp_path):
             record,
             story("r", "sportsru", "«Реал» обыграл «Севилью»", entities=("Реал Мадрид",),
                   image="https://img.example/real.jpg", offset=-600),
-            story("m", "matchtv", "Моуринью ответил на критику", entities=("Моуринью",),
+            story("m", "sportexpress", "Моуринью ответил на критику", entities=("Моуринью",),
                   image="https://img.example/mou.jpg", offset=-3600),
         ])
         http = FakeHttp({"https://img.example/mou.jpg": jpeg_source(),

@@ -87,8 +87,11 @@ def render_news(record: NewsRecord, tz: tzinfo) -> str:
     meta.append(format_time(record.published_at, tz))
 
     lines = [f"<i>{esc(' · '.join(meta))}</i>", "", f"<b>{esc(record.title)}</b>"]
-    if record.summary:
-        lines += ["", esc(truncate(record.summary, NEWS_SUMMARY_LIMIT))]
+    summary = record.summary
+    if source and source.telegram:
+        summary = summary.removeprefix(record.title.removesuffix("…")).lstrip()
+    if summary:
+        lines += ["", esc(truncate(summary, NEWS_SUMMARY_LIMIT))]
 
     tags = _unique([hashtag(c.tag) if c.tag else None for c in categories[:2]] + [
         hashtag(ENTITY_BY_NAME[name].tag or name) if name in ENTITY_BY_NAME else None

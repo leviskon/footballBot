@@ -107,6 +107,20 @@ def test_article_download_failure_uses_the_summary():
     assert "До 2031 года." in provider.prompts[0]
 
 
+def test_romano_post_uses_the_collected_text_without_fetching_telegram_again():
+    class NoDownloadHttp(FakeHttp):
+        async def fetch_text(self, url, *, timeout=None):
+            pytest.fail(f"Unexpected download: {url}")
+
+    record = replace(RECORD, source="romano", lang="en", url="https://t.me/FabrizioRomanoTG/21",
+                     title="Real Madrid confirm the deal", summary="Real Madrid confirm the deal. Terms are set.")
+    provider = FakeProvider("A", answer="РЕАЛ ПОДТВЕРДИЛ СДЕЛКУ")
+    post = asyncio.run(PostWriter(NoDownloadHttp(), [provider]).news_post(record))
+    assert post.text == "РЕАЛ ПОДТВЕРДИЛ СДЕЛКУ"
+    assert "Фабрицио Романо" in provider.prompts[0]
+    assert f"Текст публикации: {record.summary}" in provider.prompts[0]
+
+
 def test_post_buttons():
     with_post = news_keyboard("abc123", "https://x.example", post=True).inline_keyboard
     assert with_post[0][0].url == "https://x.example"  # the source link stays first

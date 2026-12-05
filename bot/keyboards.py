@@ -11,7 +11,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .catalog import CATEGORIES, OTHER
 from .settings import BotSettings
-from .sources import LANGUAGES
+from .sources import FEATURED_LABEL, LANGUAGE_CONTROLS
 
 
 class Btn:
@@ -135,14 +135,16 @@ def settings_keyboard(settings: BotSettings) -> InlineKeyboardMarkup:
         text=f"{_mark(OTHER.key in settings.categories)} {OTHER.emoji} Прочее (без фильтра)",
         callback_data=SettingsAction(kind="cat", value=OTHER.key),
     )
-    for lang, label in LANGUAGES.items():
+    for lang, label in LANGUAGE_CONTROLS.items():
         builder.button(text=f"{_mark(lang in settings.langs)} {label}",
                        callback_data=SettingsAction(kind="lang", value=lang))
+    builder.button(text=f"{_mark(settings.featured_news)} {FEATURED_LABEL}",
+                   callback_data=SettingsAction(kind="flag", value="featured_news"))
     builder.button(text=f"{_mark(settings.results)} 🏁 Итоги матчей",
                    callback_data=SettingsAction(kind="flag", value="results"))
     builder.button(text=f"{_mark(settings.digest)} 📅 Анонс дня",
                    callback_data=SettingsAction(kind="flag", value="digest"))
     builder.button(text="Готово", callback_data=SettingsAction(kind="close", value="-"))
 
-    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGES)), 2, 1)
+    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1)
     return builder.as_markup()

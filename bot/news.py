@@ -11,8 +11,9 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from xml.etree.ElementTree import ParseError
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import feedparser
 
@@ -22,6 +23,8 @@ from .net import FetchError, HttpClient
 from .settings import BotSettings, SettingsStore
 from .sources import SOURCES, Source
 from .storage import NewsRecord, NewsStatus, Storage
+from .telegram_feed import parse_channel_page
+from .web_feeds import espn_news, news_sitemap
 from .textutil import (
     clean_url, fold, html_to_text, is_http_url, make_id, same_story, similarity,
     strip_feed_junk, title_fingerprint, truncate, url_key,
@@ -30,6 +33,7 @@ from .textutil import (
 log = logging.getLogger(__name__)
 
 SUMMARY_LIMIT = 900
+CHANNEL_TEXT_LIMIT = 4000
 TITLE_LIMIT = 300
 DEDUP_WINDOW_SEC = 24 * 3600
 FIRST_RUN_SAMPLE = 3
@@ -79,7 +83,7 @@ class CycleReport:
 
 
 class FeedError(Exception):
-    """The response is not a usable RSS/Atom document."""
+    """The response is not a usable feed document."""
 
 
 # ------------------------------------------------------------------------ parsing
@@ -97,15 +101,22 @@ def _entry_time(entry: Mapping, now: int) -> int:
 
 
 def _entry_summary(entry: Mapping, title: str) -> str:
-    summary = html_to_text(entry.get("summary") or entry.get("description") or "")
+    summary = _feed_text(entry.get("summary") or entry.get("description") or "")
     for content in entry.get("content") or ():
-        text = html_to_text(content.get("value") or "")
+        text = _feed_text(content.get("value") or "")
         if len(text) > len(summary) * 1.2:
             summary = text
     summary = strip_feed_junk(summary)
     if summary and fold(summary).startswith(fold(title)):
         summary = summary[len(title):].lstrip(" .:—–-\n")
     return truncate(summary, SUMMARY_LIMIT)
+
+
+def _feed_text(value: str) -> str:
+    text = value.strip()
+    if text.startswith("<![CDATA[") and text.endswith("]]>"):
+        text = text[len("<![CDATA["):-len("]]>")]
+    return html_to_text(text)
 
 
 _IMG_RE = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
@@ -149,6 +160,50 @@ def _int(value: object) -> int:
 
 def parse_feed(source: Source, body: bytes, content_type: str, now: int) -> list[Candidate]:
     """Parse a feed document. Runs in a worker thread — must not touch the event loop."""
+    if source.telegram:
+        channel = urlsplit(source.url).path.removeprefix("/s/").strip("/")
+        posts = parse_channel_page(body.decode("utf-8", errors="replace"), channel)
+        if not posts:
+            raise FeedError("в веб-ленте Telegram не найдены публикации")
+        channel_candidates: list[Candidate] = []
+        for post in posts:
+            if not post.text:
+                continue
+            url = f"https://t.me/{channel}/{post.post_id}"
+            channel_candidates.append(Candidate(
+                id=make_id(url_key(url)), source=source, url=url,
+                title=truncate(post.text.split("\n", 1)[0], TITLE_LIMIT),
+                summary=truncate(post.text, CHANNEL_TEXT_LIMIT), tags=(),
+                published_at=min(post.published_at, now),
+            ))
+        return channel_candidates
+
+    skip = re.compile(source.skip_urls) if source.skip_urls else None
+    include = re.compile(source.include_urls) if source.include_urls else None
+
+    def wanted(url: str) -> bool:
+        return (is_http_url(url) and (include is None or include.search(url) is not None)
+                and (skip is None or skip.search(url) is None))
+
+    if source.format in ("espn", "news_sitemap"):
+        try:
+            articles = espn_news(body) if source.format == "espn" else news_sitemap(body)
+        except (ValueError, ParseError) as exc:
+            raise FeedError(f"некорректная новостная лента: {type(exc).__name__}") from None
+        web_candidates = []
+        for article in articles:
+            title = truncate(_feed_text(article.title).replace("\n", " "), TITLE_LIMIT)
+            if not title or not wanted(article.url):
+                continue
+            url = clean_url(article.url)
+            web_candidates.append(Candidate(
+                id=make_id(url_key(url)), source=source, url=url, title=title,
+                summary=truncate(_feed_text(article.summary), SUMMARY_LIMIT), tags=article.tags,
+                published_at=min(article.published_at, now),
+                image=article.image if is_http_url(article.image) else "",
+            ))
+        return web_candidates
+
     headers = {"content-type": content_type} if content_type else None
     parsed = feedparser.parse(io.BytesIO(body), response_headers=headers)
     if not parsed.entries:
@@ -156,26 +211,29 @@ def parse_feed(source: Source, body: bytes, content_type: str, now: int) -> list
             raise FeedError(f"не RSS: {type(parsed.get('bozo_exception')).__name__}")
         return []
 
-    skip = re.compile(source.skip_urls) if source.skip_urls else None
     candidates: list[Candidate] = []
     for entry in parsed.entries:
         link = (entry.get("link") or "").strip()
-        title = truncate(html_to_text(entry.get("title") or "").replace("\n", " "), TITLE_LIMIT)
-        if not title or not is_http_url(link) or (skip and skip.search(link)):
+        if not wanted(link):
             continue
-        url = clean_url(link)
+        title = truncate(_feed_text(entry.get("title") or "").replace("\n", " "), TITLE_LIMIT)
+        if not title:
+            continue
         tags = tuple(
             term.strip()
             for term in (tag.get("term") or tag.get("label") or "" for tag in entry.get("tags") or ())
             if term and term.strip()
-        )[:12]
+        )
+        if source.required_tag and source.required_tag not in tags:
+            continue
+        url = clean_url(link)
         candidates.append(Candidate(
             id=make_id(url_key(url)),
             source=source,
             url=url,
             title=title,
             summary=_entry_summary(entry, title),
-            tags=tags,
+            tags=tags[:12],
             published_at=_entry_time(entry, now),
             image=_entry_image(entry, url),
         ))
@@ -216,6 +274,9 @@ class NewsCollector:
     def sources(self) -> tuple[Source, ...]:
         return self._sources
 
+    def inactive_sources(self, settings: BotSettings) -> set[str]:
+        return {s.key for s in self._sources if not settings.source_enabled(s)}
+
     @property
     def health(self) -> Mapping[str, SourceHealth]:
         return self._health
@@ -224,9 +285,10 @@ class NewsCollector:
         """Treat every source as new: what is in the feeds right now is not delivered."""
         await self._db.delete_value(_SEEDED_SOURCES_KEY)
 
-    async def forget_sources(self, *, lang: str) -> None:
-        """Re-seed the sources of a language that has just been switched on."""
-        keys = {s.key for s in self._sources if s.lang == lang}
+    async def forget_sources(self, *, lang: str | None = None, featured: bool = False) -> None:
+        """Re-seed the source group that was just switched on."""
+        keys = {s.seed_key for s in self._sources
+                if s.featured == featured and (featured or s.lang == lang)}
         seeded = set(await self._db.get_value(_SEEDED_SOURCES_KEY, []))
         if seeded & keys:
             await self._db.set_value(_SEEDED_SOURCES_KEY, sorted(seeded - keys))
@@ -270,7 +332,7 @@ class NewsCollector:
         now = int(report.started_at)
 
         due = [s for s in self._sources
-               if s.lang in settings.langs and self._health[s.key].retry_at <= now]
+               if settings.source_enabled(s) and self._health[s.key].retry_at <= now]
         results = await asyncio.gather(*(self._fetch(s) for s in due))
 
         seeded_sources = set(await self._db.get_value(_SEEDED_SOURCES_KEY, []))
@@ -282,8 +344,8 @@ class NewsCollector:
                 report.sources_failed += 1
                 continue
             report.sources_ok += 1
-            if seeding and source.key not in seeded_sources:
-                newly_seeded.add(source.key)
+            if seeding and source.seed_key not in seeded_sources:
+                newly_seeded.add(source.seed_key)
             for candidate in candidates:
                 known = unique.get(candidate.id)
                 if known is None or candidate.published_at < known.published_at:
@@ -292,7 +354,8 @@ class NewsCollector:
         existing = await self._db.existing_news_ids(unique)
         fresh = sorted((c for c in unique.values() if c.id not in existing),
                        key=lambda c: (c.published_at, c.id))
-        recent = await self._db.recent_fingerprints(since=now - DEDUP_WINDOW_SEC)
+        recent = await self._db.recent_fingerprints(
+            since=now - DEDUP_WINDOW_SEC, excluded_sources=self.inactive_sources(settings))
 
         records = [self._evaluate(c, settings, recent, newly_seeded, now) for c in fresh]
 
@@ -356,7 +419,7 @@ class NewsCollector:
             status = NewsStatus.FILTERED
         elif dup_of := find_duplicate(fingerprint, c.source.lang, recent):
             status = NewsStatus.DUPLICATE
-        elif c.source.key in newly_seeded:
+        elif c.source.seed_key in newly_seeded:
             status = NewsStatus.SKIPPED
         else:
             status = NewsStatus.PENDING
@@ -388,7 +451,8 @@ class NewsCollector:
         if expired:
             log.info("Устарели и не будут отправлены: %d", expired)
         delivered = 0
-        for record in await self._db.pending_news(DELIVERY_BATCH):
+        excluded = self.inactive_sources(await self._settings.get())
+        for record in await self._db.pending_news(DELIVERY_BATCH, excluded_sources=excluded):
             if await is_paused():
                 break
             if await send(record):

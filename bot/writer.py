@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urljoin
 
 from .net import FetchError, HttpClient
-from .sources import SOURCE_BY_KEY
+from .sources import SOURCE_BY_KEY, is_telegram_source
 from .storage import NewsRecord
 from .textutil import clean_whitespace, is_http_url, truncate
 
@@ -116,7 +116,8 @@ def news_prompt(record: NewsRecord, article: str) -> str:
         f"Заголовок: {record.title}",
     ]
     if record.summary:
-        parts.append(f"Анонс: {record.summary}")
+        label = "Текст публикации" if source and source.telegram else "Анонс"
+        parts.append(f"{label}: {record.summary}")
     if article:
         parts.append(f"Текст статьи:\n{article}")
     return "\n\n".join(parts)
@@ -431,7 +432,10 @@ class PostWriter:
         raise LLMError("; ".join(errors))
 
     async def news_post(self, record: NewsRecord) -> Post:
-        article, image = await self._article(record.url)
+        if is_telegram_source(record.source):
+            article, image = "", None
+        else:
+            article, image = await self._article(record.url)
         images = tuple(dict.fromkeys(url for url in (image, record.image) if url))
         return Post(await self._generate(news_prompt(record, article)), images)
 

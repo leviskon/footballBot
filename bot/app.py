@@ -31,7 +31,7 @@ from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector
 from .notifier import DeliveryError, Notifier
 from .render import CAPTION_LIMIT, plain_len, render_day, render_news, render_result
 from .keyboards import match_keyboard, news_keyboard
-from .settings import SettingsStore
+from .settings import BotSettings, SettingsStore
 from .storage import NewsRecord, Storage
 from .writer import GeminiProvider, GroqProvider, PostWriter, Provider
 
@@ -122,7 +122,8 @@ class App:
         async with self._news_lock:
             settings = await self.settings.get()
             records = await self.db.latest_news(
-                count, settings.categories, since=int(time.time()) - LATEST_WINDOW_SEC)
+                count, settings.categories, since=int(time.time()) - LATEST_WINDOW_SEC,
+                excluded_sources=self.collector.inactive_sources(settings))
             sent = 0
             for record in reversed(records):  # oldest first, so the newest ends up at the bottom
                 delivered = await self.notifier.send(
@@ -187,6 +188,16 @@ class App:
 
     async def pause(self) -> None:
         await self.settings.update(lambda s: setattr(s, "paused", True))
+
+    async def toggle_featured_news(self) -> BotSettings:
+        async with self._news_lock:
+            settings = await self.settings.get()
+            if not settings.featured_news:
+                await self.collector.forget_sources(featured=True)
+            settings = await self.settings.update(
+                lambda s: setattr(s, "featured_news", not s.featured_news))
+        self._wake_news.set()
+        return settings
 
     async def resume(self) -> None:
         # Whatever appeared during the pause is remembered silently instead of flooding.
