@@ -28,6 +28,7 @@ from .espn import EspnClient, Match
 from .matches import MatchService
 from .net import HttpClient
 from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector
+from .newscover import NewsCoverMaker
 from .notifier import DeliveryError, Notifier
 from .render import CAPTION_LIMIT, plain_len, render_day, render_news, render_result
 from .keyboards import match_keyboard, news_keyboard
@@ -70,6 +71,8 @@ class App:
         self.photos = PhotoFinder(http, db)
         self.channel = Channel(bot, config.channel_id) if config.channel_id else None
         self.cards = CardMaker(http, db, self.writer, self.photos, brand=config.card_brand)
+        self.news_covers = NewsCoverMaker(http, token=config.gemini_token,
+                                          model=config.gemini_image_model, brand=config.card_brand)
         self.started_at = time.time()
         self.bot_username = ""
         self._news_lock = asyncio.Lock()

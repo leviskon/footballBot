@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from bot.handlers import _publish, _write_post
 from bot.keyboards import NewsAction
 from bot.storage import NewsRecord, NewsStatus
-from bot.photos import Picture
 from bot.writer import LLMError, Post
 
 
@@ -60,7 +59,7 @@ RECORD = NewsRecord(id="n1", source="sportsru", lang="ru", url="https://ru.examp
                     status=NewsStatus.SENT, image="https://img.example/feed.jpg")
 
 
-def make_app(*, fail=False, photo=b"\xff\xd8jpeg", related=None, credit=False, channel=None):
+def make_app(*, fail=False, photo=b"\xff\xd8jpeg", generate=False, channel=None):
     class Writer:
         calls = 0
 
@@ -68,19 +67,28 @@ def make_app(*, fail=False, photo=b"\xff\xd8jpeg", related=None, credit=False, c
             Writer.calls += 1
             if fail:
                 raise LLMError("HTTP 429")
-            return Post(f"🚨 ВАРИАНТ {Writer.calls}\n\nТекст.", ("https://img.example/og.jpg",))
+            return Post(f"🚨 ВАРИАНТ {Writer.calls}\n\nТекст {Writer.calls}.")
 
     class Db:
         async def get_news(self, news_id):
             return RECORD if news_id == "n1" else None
 
-    class Photos:
-        async def for_news(self, record, images=None):
-            data = photo or related
-            return Picture(data, "📷 Zafer / Wikimedia Commons, CC BY 4.0" if credit else "") \
-                if data else None
+    class Covers:
+        available = True
 
-    return SimpleNamespace(writer=Writer(), db=Db(), photos=Photos(), cards=None, matches=None,
+        def __init__(self):
+            self.calls = []
+
+        async def make(self, record, headline, *, generate):
+            self.calls.append((record, headline, generate))
+            return photo
+
+    class Settings:
+        async def get(self):
+            return SimpleNamespace(ai_covers=generate)
+
+    return SimpleNamespace(writer=Writer(), db=Db(), news_covers=Covers(), settings=Settings(),
+                           cards=None, matches=None,
                            channel=channel,
                            config=SimpleNamespace(post_signature="⚽️ FUTERA"))
 
@@ -91,13 +99,14 @@ def test_news_post_is_sent_as_a_photo_and_rewritten_in_place():
     asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"), app))
     placeholder, post = news.replies
     assert placeholder.deleted
-    assert post.sent_photo.filename == "photo.jpg"
+    assert post.sent_photo.filename == "futera-cover.jpg"
     assert post.caption.startswith("<b>🚨 ВАРИАНТ 1</b>") and post.caption.endswith("FUTERA")
-    assert NewsAction.unpack(post.markup.inline_keyboard[0][0].callback_data) == \
-        NewsAction(action="repost", item="n1")
+    rewrite = NewsAction.unpack(post.markup.inline_keyboard[0][0].callback_data)
+    assert rewrite == NewsAction(action="repostcov", item="n1")
 
-    asyncio.run(_write_post(FakeCallback(), post, NewsAction(action="repost", item="n1"), app))
-    assert post.caption.startswith("<b>🚨 ВАРИАНТ 2</b>")  # same photo, new text
+    asyncio.run(_write_post(FakeCallback(), post, rewrite, app))
+    assert post.caption.startswith("<b>🚨 ВАРИАНТ 1</b>") and "Текст 2." in post.caption
+    assert app.news_covers.calls == [(RECORD, "🚨 ВАРИАНТ 1", False)]
 
 
 def test_without_a_photo_the_post_is_text():
@@ -127,23 +136,47 @@ def test_missing_news_and_missing_writer():
     assert "Нейросеть не подключена" in callback.answers[0]
 
 
-def test_photo_of_the_same_story_from_another_site():
-    app = make_app(photo=None, related=b"\xff\xd8other")
+def test_ai_cover_enabled_for_news_drafts():
+    app = make_app(generate=True)
     news = FakeMessage("новость")
     asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"), app))
     placeholder, post = news.replies
-    assert placeholder.deleted and post.sent_photo.data == b"\xff\xd8other"
+    assert placeholder.deleted and post.sent_photo.filename == "futera-cover.jpg"
+    assert app.news_covers.calls == [(RECORD, "🚨 ВАРИАНТ 1", True)]
+
+
+def test_double_tap_during_news_lookup_creates_one_cover():
+    app = make_app(generate=True)
+    news = FakeMessage("новость")
+    action = NewsAction(action="post", item="n1")
+    lookup = app.db.get_news
+    make_cover = app.news_covers.make
+
+    async def delayed_lookup(item):
+        await asyncio.sleep(0)
+        return await lookup(item)
+
+    async def delayed_cover(*args, **kwargs):
+        await asyncio.sleep(0)
+        return await make_cover(*args, **kwargs)
+
+    app.db.get_news = delayed_lookup
+    app.news_covers.make = delayed_cover
+
+    async def scenario():
+        await asyncio.gather(_write_post(FakeCallback(), news, action, app),
+                             _write_post(FakeCallback(), news, action, app))
+
+    asyncio.run(scenario())
+    assert app.news_covers.calls == [(RECORD, "🚨 ВАРИАНТ 1", True)]
 
 
 def test_wikipedia_credit_is_kept_in_every_version():
-    app = make_app(credit=True)
-    news = FakeMessage("новость")
-    asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"), app))
-    post = news.replies[1]
-    assert post.caption.endswith("FUTERA\n📷 Zafer / Wikimedia Commons, CC BY 4.0")
+    app = make_app()
+    post = FakeMessage(photo=[SimpleNamespace(file_id="existing")])
     post.caption = "🚨 ВАРИАНТ 1\n\nТекст.\n\n\n⚽️ FUTERA\n📷 Zafer / Wikimedia Commons, CC BY 4.0"
     asyncio.run(_write_post(FakeCallback(), post, NewsAction(action="repost", item="n1"), app))
-    assert post.caption.startswith("<b>🚨 ВАРИАНТ 2</b>")
+    assert "Текст 1." in post.caption
     assert post.caption.endswith("📷 Zafer / Wikimedia Commons, CC BY 4.0")
 
 

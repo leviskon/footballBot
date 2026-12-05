@@ -90,12 +90,12 @@ def match_keyboard(match_id: str) -> InlineKeyboardMarkup:
 
 
 def post_keyboard(*, news_id: str | None = None, match_id: str | None = None,
-                  publish: bool = False) -> InlineKeyboardMarkup:
+                  publish: bool = False, cover: bool = False) -> InlineKeyboardMarkup:
     """Under a written post: another version of it and, when a channel is set up,
     «📢 В канал». Without ids it is a post about a match from an older message, whose result
     text the post replies to."""
     if news_id:
-        action = NewsAction(action="repost", item=news_id)
+        action = NewsAction(action="repostcov" if cover else "repost", item=news_id)
     else:
         action = NewsAction(action="rempost", item=match_id or "0")
     row = [InlineKeyboardButton(text="🔄 Другой вариант", callback_data=action.pack())]
@@ -144,7 +144,9 @@ def settings_keyboard(settings: BotSettings) -> InlineKeyboardMarkup:
                    callback_data=SettingsAction(kind="flag", value="results"))
     builder.button(text=f"{_mark(settings.digest)} 📅 Анонс дня",
                    callback_data=SettingsAction(kind="flag", value="digest"))
+    builder.button(text=f"{_mark(settings.ai_covers)} 🎨 ИИ-обложки (платный Gemini API)",
+                   callback_data=SettingsAction(kind="flag", value="ai_covers"))
     builder.button(text="Готово", callback_data=SettingsAction(kind="close", value="-"))
 
-    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1)
+    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1, 1)
     return builder.as_markup()

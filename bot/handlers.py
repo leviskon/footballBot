@@ -6,7 +6,6 @@ The menu buttons are the main interface. Slash commands stay as hidden aliases
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 from typing import TYPE_CHECKING
@@ -26,7 +25,7 @@ from .keyboards import (
     settings_keyboard,
 )
 from .notifier import DeliveryError
-from .render import fit_post, render_day, render_post, render_result
+from .render import fit_post, parse_post, render_day, render_post, render_result
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
@@ -39,7 +38,7 @@ log = logging.getLogger(__name__)
 
 LATEST_DEFAULT = 5
 LATEST_MAX = 20
-POST_ACTIONS = frozenset({"post", "mpost", "repost", "rempost"})
+POST_ACTIONS = frozenset({"post", "mpost", "repost", "repostcov", "rempost"})
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 # Messages a post is being written for right now (a second tap must not start another one).
@@ -231,7 +230,7 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
                       app: App) -> None:
     """«✍️ Сделать пост» / «🔄 Другой вариант»: a ready channel post with a picture.
 
-    News posts get the article's photo, match posts the branded result card. The first tap
+    News posts get a branded cover, match posts the branded result card. The first tap
     answers the source message with a placeholder that is replaced by the post; «another
     version» rewrites the text of the post in place and keeps its picture.
     """
@@ -246,11 +245,11 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
         return
 
     action, item = data.action, data.item
-    regenerate = action in ("repost", "rempost")
+    regenerate = action in ("repost", "repostcov", "rempost")
     news_id = match_id = None
     match_info = None
     record: NewsRecord | None = None
-    if action in ("post", "repost"):
+    if action in ("post", "repost", "repostcov"):
         news_id = item
         record = await app.db.get_news(item)
         if record is None:
@@ -281,56 +280,77 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
         async def write() -> Post:
             return Post(await writer.match_post(result_text))
 
-    keyboard = post_keyboard(news_id=news_id, match_id=match_id,
+    cover = record is not None and (not regenerate or action == "repostcov")
+    keyboard = post_keyboard(news_id=news_id, match_id=match_id, cover=cover,
                              publish=app.channel is not None)
-    retry = post_keyboard(news_id=news_id, match_id=match_id)  # for error messages
+    retry = post_keyboard(news_id=news_id, match_id=match_id, cover=cover)
+    # A second callback can arrive while the first handler is reading the news from SQLite.
+    if key in _writing:
+        await callback.answer("Уже пишу, подожди немного ✍️")
+        return
     _writing.add(key)
     try:
         if match_id is None:
             await callback.answer("✍️ Пишу пост…")
-        # the photo credit of the first version (read before the placeholder replaces it)
-        kept_credit = _photo_credit(message.caption or "") if regenerate else ""
+        caption = message.caption or ""
+        kept_credit = _photo_credit(caption) if regenerate else ""
+        kept_headline = html_to_text(caption.partition("\n")[0]) if cover and message.photo else ""
         if regenerate:
             target = message
-            await _set_text(target, "✍️ Пишу другой вариант…")
         else:
-            target = await message.reply("✍️ Пишу пост, это займёт до минуты…")
-        # the picture is looked for while the text is being written
-        photo_task = None
-        if record is not None and not regenerate:
-            photo_task = asyncio.create_task(app.photos.for_news(record))
+            target = await message.reply("✍️ Готовлю пост…")
+
+        async def write_error(text: str) -> None:
+            if regenerate and message.photo:
+                await target.reply(text)
+            else:
+                await _set_text(target, text, retry)
+
         try:
             post = await write()
         except LLMError as exc:
-            if photo_task is not None:
-                photo_task.cancel()
             log.warning("Не удалось написать пост: %s", exc)
-            await _set_text(target, "⚠️ Не получилось написать пост: нейросети сейчас "
-                            "перегружены или закончился бесплатный лимит. Попробуй через "
-                            "пару минут.", retry)
+            await write_error("⚠️ Не получилось написать пост. Нейросети сейчас перегружены "
+                              "или закончился лимит. Попробуй через пару минут.")
             return
         except Exception:
-            if photo_task is not None:
-                photo_task.cancel()
             log.exception("Ошибка при написании поста")
-            await _set_text(target, "⚠️ Не получилось написать пост из-за ошибки. "
-                            "Подробности — в logs/bot.log", retry)
+            await write_error("⚠️ Не получилось написать пост. Подробности в logs/bot.log.")
             return
 
         signature = app.config.post_signature
-        if regenerate:  # the text changes, the photo and its credit stay
+        if regenerate and (not cover or target.photo):
+            text = post.text
+            if kept_headline:
+                _, separator, body = text.partition("\n")
+                text = kept_headline + separator + body
             if target.photo:
-                text = fit_post(post.text, _with_credit(signature, kept_credit))
+                text = fit_post(text, _with_credit(signature, kept_credit))
             else:
-                text = render_post(post.text, signature)
+                text = render_post(text, signature)
             await _set_text(target, text, keyboard)
             return
 
-        photo, credit = await _post_picture(app, match_info, message, photo_task)
+        photo = None
+        try:
+            if cover and record is not None:
+                generate = app.news_covers.available and (await app.settings.get()).ai_covers
+                if generate:
+                    await _set_text(target, "🎨 Готовлю иллюстрацию для обложки…")
+                headline, _ = parse_post(post.text)
+                data = await app.news_covers.make(record, headline, generate=generate)
+                if data:
+                    photo = BufferedInputFile(data, "futera-cover.jpg")
+            elif match_info is not None:
+                photo = BufferedInputFile(await app.cards.make(*match_info), "result.jpg")
+            elif message.photo:
+                photo = message.photo[-1].file_id  # an older result message with a picture
+        except Exception:
+            log.exception("Не удалось подготовить обложку")
         if photo is not None:
             try:
                 await message.reply_photo(
-                    photo, caption=fit_post(post.text, _with_credit(signature, credit)),
+                    photo, caption=fit_post(post.text, signature),
                     reply_markup=keyboard)
             except TelegramBadRequest as exc:
                 log.warning("Не удалось отправить пост с фото: %s", exc.message)
@@ -338,6 +358,8 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
                 with contextlib.suppress(TelegramBadRequest):
                     await target.delete()
                 return
+        if cover:
+            keyboard = post_keyboard(news_id=news_id, publish=app.channel is not None)
         await _set_text(target, render_post(post.text, signature), keyboard)
     finally:
         _writing.discard(key)
@@ -375,27 +397,6 @@ async def _publish(callback: CallbackQuery, message: Message, app: App) -> None:
         await callback.answer("Опубликовано в канале ✅")
     finally:
         _publishing.discard(key)
-
-
-async def _post_picture(app: App, match_info, message: Message,
-                        photo_task: asyncio.Task | None
-                        ) -> tuple[BufferedInputFile | str | None, str]:
-    """``(picture, credit)``: the photo found for a news post (see :mod:`bot.photos`), the
-    result card for a match post. The credit is the attribution a free licence requires."""
-    try:
-        if match_info is not None:
-            return BufferedInputFile(await app.cards.make(*match_info), "result.jpg"), ""
-        if photo_task is not None:
-            picture = await photo_task
-            if picture is None:
-                return None, ""
-            return BufferedInputFile(picture.data, "photo.jpg"), picture.credit
-    except Exception:
-        log.exception("Не удалось подготовить картинку для поста")
-        return None, ""
-    if message.photo:  # an older result message that already carries a picture
-        return message.photo[-1].file_id, ""
-    return None, ""
 
 
 def _photo_credit(caption: str) -> str:
@@ -459,6 +460,13 @@ async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAct
         if isinstance(message, Message):
             await _edit_markup(message, settings_keyboard(settings))
         return
+    elif kind == "flag" and value == "ai_covers":
+        if not app.news_covers.available and not (await app.settings.get()).ai_covers:
+            await callback.answer("Для генерации обложек нужен ключ Gemini API.", show_alert=True)
+            return
+        settings = await app.settings.update(lambda s: setattr(s, "ai_covers", not s.ai_covers))
+        enabled = settings.ai_covers
+        label = "ИИ-обложки"
     else:
         await callback.answer()
         return
