@@ -91,7 +91,7 @@ async def show_help(message: Message, app: App) -> None:
 
 
 async def show_status(message: Message, app: App) -> None:
-    await message.answer(await texts.status(app), reply_markup=await _menu(app))
+    await message.answer(await texts.status(app))
 
 
 async def show_settings(message: Message, app: App) -> None:
@@ -101,7 +101,7 @@ async def show_settings(message: Message, app: App) -> None:
 
 async def run_check(message: Message, app: App) -> None:
     if (await app.settings.get()).paused:
-        await message.answer(texts.paused_notice(), reply_markup=await _menu(app))
+        await message.answer(texts.paused_notice())
         return
     progress = await message.answer("🔄 Проверяю источники…")
     try:
@@ -109,15 +109,14 @@ async def run_check(message: Message, app: App) -> None:
         results = await app.results_cycle(force=True)
     except Exception:
         log.exception("Ошибка при ручной проверке")
-        await message.answer("⚠️ Проверка прервалась из-за ошибки. Подробности — в logs/bot.log",
-                             reply_markup=await _menu(app))
+        await message.answer("⚠️ Проверка прервалась из-за ошибки. Подробности — в logs/bot.log")
         return
     finally:
         try:
             await progress.delete()
         except TelegramBadRequest:
             pass
-    await message.answer(texts.check_done(report, results), reply_markup=await _menu(app))
+    await message.answer(texts.check_done(report, results))
 
 
 async def _send_latest(message: Message, app: App, count: int) -> None:
@@ -128,8 +127,7 @@ async def _send_latest(message: Message, app: App, count: int) -> None:
         return
     if not sent:
         await message.answer("Новых новостей нет — всё свежее я уже присылал. "
-                             "Следующие придут сами, как только выйдут.",
-                             reply_markup=await _menu(app))
+                             "Следующие придут сами, как только выйдут.")
 
 
 async def show_latest(message: Message, app: App) -> None:
@@ -142,8 +140,7 @@ async def cmd_latest(message: Message, command: CommandObject, app: App) -> None
     if command.args:
         arg = command.args.strip()
         if not arg.isdigit() or not 1 <= int(arg) <= LATEST_MAX:
-            await message.answer(f"Укажи число от 1 до {LATEST_MAX}, например: /latest 10",
-                                 reply_markup=await _menu(app))
+            await message.answer(f"Укажи число от 1 до {LATEST_MAX}, например: /latest 10")
             return
         count = int(arg)
     await _send_latest(message, app, count)
@@ -151,7 +148,6 @@ async def cmd_latest(message: Message, command: CommandObject, app: App) -> None
 
 async def show_today(message: Message, app: App) -> None:
     day, groups, failed = await app.matches.day_overview(tz=MOSCOW_TZ)
-    menu = await _menu(app)
     if groups:
         chunks = render_day(day, groups, MOSCOW_TZ, tz_label="МСК")
         if failed:
@@ -166,7 +162,7 @@ async def show_today(message: Message, app: App) -> None:
             try:
                 await message.answer_photo(
                     BufferedInputFile(card, f"futera-matches-{day}-{page}.jpg"),
-                    caption=caption, reply_markup=menu,
+                    caption=caption,
                 )
             except TelegramAPIError as exc:
                 log.warning("Не удалось отправить карточку расписания на %s: %s", day, exc)
@@ -179,7 +175,7 @@ async def show_today(message: Message, app: App) -> None:
     else:
         chunks = ["📅 Сегодня матчей отслеживаемых турниров нет."]
     for chunk in chunks:
-        await message.answer(chunk, reply_markup=menu)
+        await message.answer(chunk)
 
 
 async def do_pause(message: Message, app: App) -> None:
@@ -210,9 +206,10 @@ async def unknown_message(message: Message, app: App) -> None:
         await message.answer(
             f"📢 Канал «{esc(chat.title or '')}»\nID: <code>{chat.id}</code>\n\n"
             f"Чтобы бот публиковал в него посты, добавь в .env строку:\n"
-            f"<code>CHANNEL_ID={esc(value)}</code>", reply_markup=await _menu(app))
+            f"<code>CHANNEL_ID={esc(value)}</code>")
         return
-    await message.answer("Пользуйся кнопками внизу экрана 👇", reply_markup=await _menu(app))
+    await message.answer("Меню открывается значком рядом с полем ввода 👇",
+                         reply_markup=await _menu(app))
 
 
 # ----------------------------------------------------------- inline buttons

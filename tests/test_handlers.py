@@ -95,7 +95,7 @@ def test_today_sends_the_card_with_the_match_text():
     assert photo.sent_photo.filename == "futera-matches-2026-12-05-1.jpg"
     assert "5 декабря</b> · МСК" in photo.caption
     assert "Челси 2:1 Ливерпуль" in photo.caption
-    assert photo.markup is not None
+    assert photo.markup is None  # the collapsed menu must not pop open again
 
 
 def test_today_keeps_long_schedule_and_partial_failure_as_text():

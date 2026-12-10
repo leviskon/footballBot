@@ -28,7 +28,11 @@ class Btn:
 
 
 def main_menu(*, paused: bool) -> ReplyKeyboardMarkup:
-    """Persistent keyboard under the input field. The pause button reflects the state."""
+    """Collapsible keyboard under the input field: it hides after a tap and opens again with
+    the keyboard icon in the input field. The pause button reflects the state.
+
+    Only replies that change the menu (/start, help, pause) send it: every message carrying
+    a reply keyboard opens it again."""
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=Btn.LATEST), KeyboardButton(text=Btn.TODAY)],
@@ -38,8 +42,9 @@ def main_menu(*, paused: bool) -> ReplyKeyboardMarkup:
              KeyboardButton(text=Btn.HELP)],
         ],
         resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder="Выбери действие на кнопках ниже",
+        is_persistent=False,
+        one_time_keyboard=True,
+        input_field_placeholder="Меню — значок справа в поле ввода",
     )
 
 
