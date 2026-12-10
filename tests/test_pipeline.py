@@ -406,15 +406,15 @@ def test_results_are_seeded_then_sent_once(tmp_path):
         assert await service.find_match("unknown") is None
 
         # Digest: sent once per day, inside the window after DIGEST_TIME.
-        digests: list[str] = []
+        digests: list[tuple] = []
 
-        async def send_digest(text):
-            digests.append(text)
+        async def send_digest(day, groups):
+            digests.append((day, [(league.key, len(matches)) for league, matches in groups]))
             return True
 
-        assert await service.maybe_send_digest(send_digest, lambda d, g: ["digest"])
-        assert not await service.maybe_send_digest(send_digest, lambda d, g: ["digest"])
-        assert digests == ["digest"]
+        assert await service.maybe_send_digest(send_digest)
+        assert not await service.maybe_send_digest(send_digest)
+        assert len(digests) == 1 and digests[0][1][0][0] == "epl"
         await db.close()
 
     run(scenario())
@@ -615,5 +615,74 @@ def test_old_database_gets_the_image_column(tmp_path):
         record = await db.get_news("x")
         assert record is not None and record.title == "Старая" and record.image == ""
         await db.close()
+
+    run(scenario())
+
+
+def test_finished_match_comes_as_a_ready_post(tmp_path):
+    from datetime import time as dtime
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from bot.app import App
+    from bot.config import Config
+    from bot.catalog import EPL
+    from bot.keyboards import NewsAction
+    from bot.writer import LLMError
+
+    class FakeNotifier:
+        def __init__(self) -> None:
+            self.photos: list[tuple] = []
+
+        async def broadcast_photo(self, photo, caption=None, *, keyboard=None):
+            self.photos.append((photo, caption, keyboard))
+            return True
+
+    class FakeWriter:
+        def __init__(self, answer=None):
+            self.answer, self.prompts = answer, []
+
+        async def match_post(self, result_text):
+            self.prompts.append(result_text)
+            if self.answer is None:
+                raise LLMError("HTTP 429", quota=True)
+            return self.answer
+
+    async def make_card(match, league):
+        return b"card"
+
+    async def scenario():
+        db = await Storage.open(tmp_path / "bot.sqlite3")
+        config = Config(bot_token="", admin_ids=frozenset({1}), tz=timezone.utc, tz_name="UTC",
+                        db_path=Path(tmp_path), log_dir=Path(tmp_path), log_level="INFO",
+                        news_interval=60, matches_interval=60, max_news_age_hours=3,
+                        digest_time=dtime(9), request_timeout=5,
+                        post_signature="[FUTERA](https://t.me/futeraball)")
+        try:
+            await check(App(config, bot=None, db=db, http=FakeHttp()))
+        finally:
+            await db.close()
+
+    async def check(app):
+        app.notifier = notifier = FakeNotifier()
+        app.cards = SimpleNamespace(make=make_card)
+        app.channel = object()
+        match = make_match("401", final=True, kickoff=datetime.now(timezone.utc))
+
+        app.writer = writer = FakeWriter("🏴 «АРСЕНАЛ» ВЫРВАЛ ПОБЕДУ — 2:1\n\n⚽️ Текст.")
+        assert await app._send_result(match, EPL)
+        photo, caption, keyboard = notifier.photos[-1]
+        assert photo == b"card" and caption.startswith("<b>🏴 «АРСЕНАЛ» ВЫРВАЛ ПОБЕДУ — 2:1</b>")
+        assert '<a href="https://t.me/futeraball">FUTERA</a>' in caption
+        actions = [NewsAction.unpack(b.callback_data) for b in keyboard.inline_keyboard[0]]
+        assert actions == [NewsAction(action="rempost", item="401"),
+                           NewsAction(action="pub", item="-")]
+        assert "Arsenal" in writer.prompts[0] or "Арсенал" in writer.prompts[0]
+
+        app.writer = FakeWriter(None)  # the models are out of quota: the plain result
+        assert await app._send_result(match, EPL)
+        _, caption, keyboard = notifier.photos[-1]
+        assert caption.startswith("🏁 <b>АПЛ</b> · финальный счёт")
+        assert NewsAction.unpack(keyboard.inline_keyboard[0][0].callback_data).action == "mpost"
 
     run(scenario())

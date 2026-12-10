@@ -110,6 +110,12 @@ def post_keyboard(*, news_id: str | None = None, match_id: str | None = None,
     return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
+def publish_keyboard() -> InlineKeyboardMarkup:
+    """Under a ready card (the day's matches): copy it to the channel as it is."""
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="📢 В канал", callback_data=NewsAction(action="pub", item="-").pack())]])
+
+
 def published_keyboard(link: str | None) -> InlineKeyboardMarkup:
     """Under a post that is already in the channel."""
     if link:

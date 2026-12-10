@@ -42,6 +42,28 @@ def format_day(day: date) -> str:
     return f"{day.day} {_MONTHS[day.month - 1]}"
 
 
+_WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
+def weekday(day: date) -> str:
+    return _WEEKDAYS[day.weekday()]
+
+
+# ESPN season slugs of tournament stages; league seasons (and unknown slugs) have no label.
+_STAGES = {
+    "league-phase": "общий этап", "group-stage": "групповой этап",
+    "knockout-round-playoffs": "стыковые матчи", "knockout-playoffs": "стыковые матчи",
+    "round-of-32": "1/16 финала", "round-of-16": "1/8 финала", "quarterfinals": "1/4 финала",
+    "semifinals": "1/2 финала", "final": "финал",
+}
+
+
+def stage_label(matches: Iterable[Match]) -> str:
+    """The stage of a tournament the matches belong to («общий этап», «1/8 финала»…)."""
+    labels = _unique(_STAGES.get(m.stage or "") for m in matches)
+    return labels[0] if len(labels) == 1 else ""
+
+
 def format_time(ts: float, tz: tzinfo, *, now: datetime | None = None) -> str:
     moment = datetime.fromtimestamp(ts, tz)
     now = now or datetime.now(tz)
@@ -176,6 +198,18 @@ def _match_line(match: Match, tz: tzinfo) -> str:
         return f"⌛ {home} — {away} (ожидается итог)"
     kickoff = match.kickoff.astimezone(tz).strftime("%H:%M")
     return f"<code>{kickoff}</code> {home} — {away}"
+
+
+def render_league_day(day: date, league: Category, matches: Sequence[Match], tz: tzinfo, *,
+                      tz_label: str = "") -> tuple[str, str]:
+    """The heading and the match list of one competition's day (photo caption of its card)."""
+    finished = all(m.is_final or m.is_cancelled for m in matches)
+    parts = ["итоги " + format_day(day) if finished else format_day(day)]
+    if not finished and tz_label:
+        parts.append(tz_label)
+    heading = f"{league.emoji} <b>{esc(league.name)}</b> · {esc(' · '.join(parts))}"
+    ordered = sorted(matches, key=lambda m: (m.kickoff, m.id))
+    return heading, "\n".join(_match_line(m, tz) for m in ordered)
 
 
 def render_day(day: date, groups: Sequence[tuple[Category, Sequence[Match]]], tz: tzinfo,
@@ -325,6 +359,11 @@ def signature_html(signature: str) -> str:
 SIGNATURE_END = "\n\u2800"
 
 
+def signature_block(signature: str) -> str:
+    """The channel signature that ends a post (HTML), with the blank line before it."""
+    return f"\n\n{signature_html(signature.strip())}{SIGNATURE_END}" if signature.strip() else ""
+
+
 def signature_text(signature: str) -> str:
     """The signature as the reader sees it (links shown by their text only)."""
     return _LINK_RE.sub(r"\1", signature)
@@ -337,8 +376,7 @@ def render_post(post: str, signature: str = "") -> str:
     text = f"<b>{esc(headline)}</b>"
     if blocks:
         text += "\n\n" + "\n\n".join(_block_html(block) for block in blocks)
-    if signature.strip():
-        text += f"\n\n{signature_html(signature.strip())}{SIGNATURE_END}"
+    text += signature_block(signature)
     return truncate(text, MESSAGE_LIMIT) if len(text) > MESSAGE_LIMIT else text
 
 

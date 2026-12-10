@@ -7,7 +7,7 @@ import contextlib
 import logging
 import signal
 import time
-from datetime import datetime
+from datetime import date, datetime
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -23,18 +23,21 @@ from .channel import Channel
 from .photos import PhotoFinder
 from .catalog import Category
 from .classifier import Classifier
-from .config import Config
+from .config import MOSCOW_TZ, Config
 from .espn import EspnClient, Match
 from .matches import MatchService
 from .net import HttpClient
 from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector
 from .newscover import NewsCoverMaker
 from .notifier import DeliveryError, Notifier
-from .render import CAPTION_LIMIT, plain_len, render_day, render_news, render_result
-from .keyboards import match_keyboard, news_keyboard
+from .render import (
+    CAPTION_LIMIT, fit_post, plain_len, render_news, render_post, render_result, split_message,
+)
+from .keyboards import match_keyboard, news_keyboard, post_keyboard, publish_keyboard
 from .settings import BotSettings, SettingsStore
 from .storage import NewsRecord, Storage
-from .writer import GeminiProvider, GroqProvider, PostWriter, Provider
+from .textutil import html_to_text
+from .writer import GeminiProvider, GroqProvider, LLMError, PostWriter, Provider
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +49,8 @@ MATCH_RETENTION_DAYS = 30
 # «📰 Последние новости» offers unsent stories no older than this.
 LATEST_WINDOW_SEC = 24 * 3600
 _PRUNED_KEY = "pruned_on"
+# A finished match waits this long for its ready post before the plain result is sent.
+RESULT_POST_TIMEOUT_SEC = 75
 
 # Everything else lives on the reply-keyboard menu; /start brings the menu back.
 BOT_COMMANDS = (
@@ -98,20 +103,61 @@ class App:
         return await self.notifier.broadcast(text)
 
     async def _send_result(self, match: Match, league: Category) -> bool:
-        """A finished match: the branded card with the result as its caption."""
+        """A finished match: the branded card with a ready channel post as its caption
+        («🔄 Другой вариант», «📢 В канал» under it). Without a post (no LLM key, the models
+        are busy) the card comes with the plain result and «✍️ Сделать пост»."""
         text = render_result(match, league)
-        keyboard = match_keyboard(match.id) if self.writer is not None else None
         try:
             card = await self.cards.make(match, league)
         except Exception:
             log.exception("Не удалось нарисовать карточку матча %s", match.id)
             card = None
+        post = await self._result_post(text)
+        if post is not None:
+            signature = self.config.post_signature
+            keyboard = post_keyboard(match_id=match.id, publish=self.channel is not None)
+            if card is not None:
+                return await self.notifier.broadcast_photo(card, fit_post(post, signature),
+                                                           keyboard=keyboard)
+            return await self.notifier.broadcast(render_post(post, signature), keyboard=keyboard)
+
+        keyboard = match_keyboard(match.id) if self.writer is not None else None
         if card is None:
             return await self.notifier.broadcast(text, keyboard=keyboard)
         if plain_len(text) <= CAPTION_LIMIT:
             return await self.notifier.broadcast_photo(card, text, keyboard=keyboard)
         sent = await self.notifier.broadcast_photo(card)
         return await self.notifier.broadcast(text, keyboard=keyboard) or sent
+
+    async def _result_post(self, result_html: str) -> str | None:
+        if self.writer is None:
+            return None
+        try:
+            async with asyncio.timeout(RESULT_POST_TIMEOUT_SEC):
+                return await self.writer.match_post(html_to_text(result_html))
+        except (LLMError, TimeoutError) as exc:
+            log.warning("Пост об итоге матча не готов (%s) — присылаю итог без поста",
+                        exc or "таймаут")
+        except Exception:
+            log.exception("Ошибка при написании поста об итоге матча")
+        return None
+
+    async def _send_day(self, day: date, groups: list[tuple[Category, list[Match]]]) -> bool:
+        """The morning preview: a FUTERA card per competition with «📢 В канал»."""
+        posts = await self.cards.day_posts(day, groups, MOSCOW_TZ, tz_label="МСК",
+                                           signature=self.config.post_signature)
+        keyboard = publish_keyboard() if self.channel is not None else None
+        delivered = False
+        for post in posts:
+            if post.photo is not None:
+                sent = await self.notifier.broadcast_photo(post.photo, post.caption,
+                                                           keyboard=keyboard)
+            else:
+                sent = await self.notifier.broadcast(post.caption, keyboard=keyboard)
+            for chunk in split_message(post.rest) if post.rest else ():
+                await self.notifier.broadcast(chunk)
+            delivered |= sent
+        return delivered
 
     async def send_latest(self, chat_id: int, count: int) -> int:
         """Send up to ``count`` of the freshest stories that were never sent before.
@@ -173,8 +219,7 @@ class App:
 
     async def daily_cycle(self) -> None:
         try:
-            await self.matches.maybe_send_digest(
-                self._send_text, lambda day, groups: render_day(day, groups, self.config.tz))
+            await self.matches.maybe_send_digest(self._send_day, tz=MOSCOW_TZ)
         except DeliveryError as exc:
             log.warning("Telegram недоступен (%s) — анонс отправлю позже", exc)
         today = datetime.now(self.config.tz).date().isoformat()

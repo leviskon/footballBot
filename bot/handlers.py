@@ -22,11 +22,11 @@ from . import texts
 from .catalog import ALL_CATEGORY_KEYS, CATEGORY_BY_KEY
 from .config import MOSCOW_TZ
 from .keyboards import (
-    REMOVE_MENU, Btn, NewsAction, SettingsAction, main_menu, post_keyboard, published_keyboard,
-    settings_keyboard,
+    REMOVE_MENU, Btn, NewsAction, SettingsAction, main_menu, post_keyboard, publish_keyboard,
+    published_keyboard, settings_keyboard,
 )
 from .notifier import DeliveryError
-from .render import CAPTION_LIMIT, fit_post, parse_post, plain_len, render_day, render_post, render_result
+from .render import fit_post, parse_post, render_post, render_result, split_message
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
@@ -147,35 +147,35 @@ async def cmd_latest(message: Message, command: CommandObject, app: App) -> None
 
 
 async def show_today(message: Message, app: App) -> None:
+    """A FUTERA card per competition with its matches as the caption and «📢 В канал»."""
     day, groups, failed = await app.matches.day_overview(tz=MOSCOW_TZ)
-    if groups:
-        chunks = render_day(day, groups, MOSCOW_TZ, tz_label="МСК")
+    if not groups:
         if failed:
-            chunks.append(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
+            await message.answer(f"⚠️ ESPN не вернул расписание для этих турниров: "
+                                 f"{esc(', '.join(failed))}. Подробности записаны в журнал бота.")
+        else:
+            await message.answer("📅 Сегодня матчей отслеживаемых турниров нет.")
+        return
+    keyboard = publish_keyboard() if app.channel is not None else None
+    posts = await app.cards.day_posts(day, groups, MOSCOW_TZ, tz_label="МСК",
+                                      signature=app.config.post_signature)
+    for post in posts:
         try:
-            cards = await app.cards.make_day(day, groups, MOSCOW_TZ)
-        except Exception:
-            log.exception("Не удалось нарисовать расписание на %s", day)
-            cards = []
-        for page, card in enumerate(cards, 1):
-            caption = chunks[0] if page == 1 and plain_len(chunks[0]) <= CAPTION_LIMIT else None
-            try:
+            if post.photo is not None:
                 await message.answer_photo(
-                    BufferedInputFile(card, f"futera-matches-{day}-{page}.jpg"),
-                    caption=caption,
-                )
-            except TelegramAPIError as exc:
-                log.warning("Не удалось отправить карточку расписания на %s: %s", day, exc)
-                break
-            if caption:
-                chunks.pop(0)
-    elif failed:
-        chunks = [f"⚠️ ESPN не вернул расписание для этих турниров: {esc(', '.join(failed))}. "
-                  "Подробности записаны в журнал бота."]
-    else:
-        chunks = ["📅 Сегодня матчей отслеживаемых турниров нет."]
-    for chunk in chunks:
-        await message.answer(chunk)
+                    BufferedInputFile(post.photo, f"futera-{post.league.key}-{day}.jpg"),
+                    caption=post.caption, reply_markup=keyboard)
+            else:
+                await message.answer(post.caption, reply_markup=keyboard,
+                                     link_preview_options=NO_PREVIEW)
+        except TelegramAPIError as exc:
+            log.warning("Не удалось отправить расписание %s на %s: %s",
+                        post.league.name, day, exc)
+            continue
+        for chunk in split_message(post.rest) if post.rest else ():
+            await message.answer(chunk)
+    if failed:
+        await message.answer(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
 
 
 async def do_pause(message: Message, app: App) -> None:

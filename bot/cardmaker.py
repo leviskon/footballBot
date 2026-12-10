@@ -6,15 +6,16 @@ import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, tzinfo
 from pathlib import Path
 
 from .cards import CardEvent, CardTeam, ResultCard, render_card
 from .catalog import Category
-from .daycard import render_day_cards
+from .daycard import render_league_card
 from .espn import Match, TeamScore
 from .net import FetchError, HttpClient
-from .render import team_name
+from .render import CAPTION_LIMIT, plain_len, render_league_day, signature_block, team_name
 from .photos import PhotoFinder
 from .storage import Storage
 from .textutil import fold
@@ -30,6 +31,16 @@ HERO_WINDOW_SEC = 12 * 3600  # match reports published up to this long after kic
 HERO_CANDIDATES = 3
 _NAMES_KEY = "ru_surnames"
 BRAND_LOGO = Path(__file__).resolve().parent / "assets" / "brand.png"
+
+
+@dataclass(frozen=True, slots=True)
+class DayPost:
+    """One competition's matches of the day, ready to send and to post to the channel."""
+
+    league: Category
+    photo: bytes | None  # the FUTERA card; None when it could not be drawn
+    caption: str  # HTML: the photo caption, or the whole message when there is no photo
+    rest: str = ""  # the match list, when it did not fit into the caption
 
 
 def _stems(name: str) -> list[str]:
@@ -167,12 +178,12 @@ class CardMaker:
         )
         return await asyncio.to_thread(render_card, card)
 
-    async def make_day(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
-                       tz: tzinfo) -> list[bytes]:
-        """Build the overview using the same fixtures as the accompanying text."""
-        matches = [match for _, fixtures in groups for match in fixtures]
-        urls = dict.fromkeys(team.logo for match in matches for team in (match.home, match.away)
-                             if team.logo)
+    async def day_posts(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
+                        tz: tzinfo, *, tz_label: str = "", signature: str = "") -> list[DayPost]:
+        """A card and a caption for every competition of the day, in the given order."""
+        urls = dict.fromkeys(url for _, fixtures in groups for match in fixtures
+                             for url in (match.home.logo, match.away.logo, match.league_logo)
+                             if url)
         logos: dict[str, bytes | None] = {}
 
         async def load_logo(url: str) -> None:
@@ -184,8 +195,26 @@ class CardMaker:
                 await asyncio.gather(*(load_logo(url) for url in urls))
         except TimeoutError:
             log.info("Часть эмблем для расписания на %s не успела загрузиться", day)
-        return await asyncio.to_thread(render_day_cards, day, matches, tz, logos,
-                                       brand=self._brand, brand_logo=self._brand_logo)
+
+        posts = []
+        tail = signature_block(signature)
+        for league, fixtures in groups:
+            league_logo = next((m.league_logo for m in fixtures if m.league_logo), None)
+            try:
+                photo: bytes | None = await asyncio.to_thread(
+                    render_league_card, day, league.name, fixtures, tz, logos,
+                    brand=self._brand, brand_logo=self._brand_logo,
+                    league_logo=logos.get(league_logo or ""), key=league.key)
+            except Exception:
+                log.exception("Не удалось нарисовать расписание %s на %s", league.name, day)
+                photo = None
+            heading, lines = render_league_day(day, league, fixtures, tz, tz_label=tz_label)
+            caption = f"{heading}\n\n{lines}{tail}"
+            if photo is not None and plain_len(caption) > CAPTION_LIMIT:
+                posts.append(DayPost(league, photo, heading + tail, lines))
+            else:
+                posts.append(DayPost(league, photo, caption))
+        return posts
 
 
 async def _none() -> None:

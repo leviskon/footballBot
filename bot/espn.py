@@ -68,6 +68,7 @@ class Match:
     venue: str | None = None
     note: str | None = None
     league_logo: str | None = None  # a variant for dark backgrounds when ESPN has one
+    stage: str | None = None  # ESPN season slug: «league-phase», «round-of-16»…
 
     @property
     def is_final(self) -> bool:
@@ -194,6 +195,7 @@ def _parse_event(event: dict[str, Any], code: str, league_logo: str | None = Non
         venue=((competition.get("venue") or {}).get("fullName") or None),
         note=note,
         league_logo=league_logo,
+        stage=str((event.get("season") or {}).get("slug") or "") or None,
     )
 
 

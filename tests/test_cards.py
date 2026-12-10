@@ -7,10 +7,11 @@ from PIL import Image
 
 from bot.cardmaker import CardMaker, _minute_key, mentions_both
 from bot.cards import CardEvent, CardTeam, ResultCard, render_card, to_jpeg, H, W
-from bot.catalog import EPL
+from bot.catalog import EPL, UCL
 from bot.config import MOSCOW_TZ
 from bot.daycard import (
-    HEADER, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, _match_badge, _timezone_label, render_day_cards,
+    COMPACT, COMPACT_FROM, FUTERA_THEME, HEADER, ROOMY, THEMES, _columns, _match_badge,
+    _subtitle, _timezone_label, render_league_card,
 )
 from bot.espn import Goal, Match, TeamScore
 from bot.net import FetchError
@@ -51,7 +52,7 @@ def test_day_card_uses_local_time_and_scores():
     kickoff = datetime(2026, 12, 5, 13, 30, tzinfo=timezone.utc)
     tz = timezone(timedelta(hours=6))
     fixture = Match("1", "eng.1", kickoff, "pre", "STATUS_SCHEDULED", False, "",
-                    TeamScore("1", "Chelsea", None, None, False),
+                    TeamScore("1", "Chelsea", None, None, False, logo="https://img/1.png"),
                     TeamScore("2", "Liverpool", None, None, False))
     live = replace(fixture, state="in", status_name="STATUS_IN_PROGRESS", clock="64′",
                    home=replace(fixture.home, score=2), away=replace(fixture.away, score=1))
@@ -62,22 +63,72 @@ def test_day_card_uses_local_time_and_scores():
     assert _match_badge(fixture, MOSCOW_TZ) == ("16:30", "")
     assert _timezone_label(kickoff.date(), MOSCOW_TZ) == "ВРЕМЯ МСК"
     assert _match_badge(live, tz) == ("2:1", "64′")
-    assert _match_badge(final, tz) == ("2:1", "ФИНАЛ")
+    assert _match_badge(final, tz) == ("2:1", "")
     assert _match_badge(postponed, tz) == ("ПЕРЕНЕСЁН", "")
 
     fixtures = [replace(fixture, id=str(i), kickoff=kickoff + timedelta(minutes=i))
-                for i in range(1, PAGE_SIZE + 1)]
-    # The first row must be the finished match by kickoff, even when passed in last.
-    first, second = render_day_cards(kickoff.date(), [*fixtures, final], tz, {},
-                                     brand="FUTERA", brand_logo=None)
-    with Image.open(io.BytesIO(first)) as page:
+                for i in range(1, 4)]
+    # The finished match is the first row by kickoff, even when passed in last.
+    card = render_league_card(kickoff.date(), "АПЛ", [*fixtures, final], tz,
+                              {"https://img/1.png": png((0, 90, 255, 255))}, brand="FUTERA",
+                              brand_logo=None, league_logo=png((255, 255, 255, 255)), key="epl")
+    center = (_columns(ROOMY)["center"][0] + 8, HEADER + ROOMY.row // 2)
+    with Image.open(io.BytesIO(card)) as page:
         assert page.format == "JPEG" and page.width == W
-        red, green, _ = page.getpixel((530, HEADER + ROW_HEIGHT // 2))
-        assert red > 200 and green < 50
-        red, _, _ = page.getpixel((530, HEADER + ROW_HEIGHT + ROW_GAP + ROW_HEIGHT // 2))
-        assert red < 80
-    with Image.open(io.BytesIO(second)) as page:
-        assert page.width == W and page.height < 450
+        assert page.height == HEADER + 4 * ROOMY.step - ROOMY.gap + 92
+        red, green, blue = page.getpixel(center)  # the finished match: the EPL's purple box
+        assert red > 80 and blue > 120 and green < 60
+        red, green, blue = page.getpixel((center[0], center[1] + ROOMY.step))
+        assert max(red, green, blue) < 90  # a fixture: a dark box
+
+
+def test_day_card_layout_and_themes():
+    kickoff = datetime(2026, 12, 10, 17, 45, tzinfo=timezone.utc)
+    fixture = Match("1", "uefa.europa", kickoff, "pre", "STATUS_SCHEDULED", False, "",
+                    TeamScore("1", "Lyon", None, None, False),
+                    TeamScore("2", "Union St.-Gilloise", None, None, False),
+                    stage="league-phase")
+    many = [replace(fixture, id=str(i)) for i in range(COMPACT_FROM)]
+    card = render_league_card(kickoff.date(), "Лига Европы", many, MOSCOW_TZ, {},
+                              brand="FUTERA", brand_logo=None, league_logo=None, key="uel")
+    with Image.open(io.BytesIO(card)) as page:  # a long evening: compact rows, one picture
+        assert page.height == HEADER + COMPACT_FROM * COMPACT.step - COMPACT.gap + 92
+    assert _subtitle(kickoff.date(), [fixture]) == "ЧЕТВЕРГ  •  10 ДЕКАБРЯ  •  ОБЩИЙ ЭТАП"
+    final = replace(fixture, state="post", status_name="STATUS_FULL_TIME", completed=True)
+    assert _subtitle(kickoff.date(), [final]).startswith("ИТОГИ ДНЯ  •  ЧЕТВЕРГ")
+    # every tracked competition has its own colours; unknown keys fall back to FUTERA's
+    assert {"ucl", "uel", "uecl", "unl", "epl", "laliga", "bundesliga", "seriea",
+            "ligue1"} <= set(THEMES)
+    assert len({theme.base for theme in THEMES.values()}) == len(THEMES)
+    assert THEMES.get("stars", FUTERA_THEME) is FUTERA_THEME
+
+
+def test_day_posts_one_card_per_competition_with_caption(tmp_path):
+    async def scenario():
+        kickoff = datetime(2026, 12, 9, 20, 0, tzinfo=timezone.utc)
+        fixture = Match("1", "uefa.champions", kickoff, "pre", "STATUS_SCHEDULED", False, "",
+                        TeamScore("1", "Arsenal", None, None, False, logo="https://img/a.png"),
+                        TeamScore("2", "Real Madrid", None, None, False),
+                        league_logo="https://img/ucl.png", stage="league-phase")
+        long_names = [replace(fixture, id=str(i), home=replace(fixture.home, name="Arsenal " + "x" * 40))
+                      for i in range(30)]
+        db = await Storage.open(tmp_path / "t.sqlite3")
+        http = FakeHttp({"https://img/a.png": png((200, 0, 0, 255))})
+        maker = CardMaker(http, db, None, PhotoFinder(http, db), brand="FUTERA")
+        short, crowded = await maker.day_posts(
+            kickoff.date(), [(UCL, [fixture]), (EPL, long_names)], MOSCOW_TZ, tz_label="МСК",
+            signature="[FUTERA](https://t.me/futeraball)")
+        assert short.league is UCL and short.photo[:2] == b"\xff\xd8" and not short.rest
+        assert short.caption.startswith("🏆 <b>Лига чемпионов</b> · 9 декабря · МСК\n\n")
+        assert "<code>23:00</code> Арсенал — Реал Мадрид" in short.caption
+        assert short.caption.endswith('<a href="https://t.me/futeraball">FUTERA</a>\n\u2800')
+        assert "https://img/a.png" in http.requested and "https://img/ucl.png" in http.requested
+        # too long for a photo caption: the heading stays, the list follows as a message
+        assert crowded.caption.startswith("🏴") and "<code>" not in crowded.caption
+        assert crowded.rest.count("<code>23:00</code>") == 30
+        await db.close()
+
+    asyncio.run(scenario())
 
 
 def test_match_report_titles():

@@ -26,7 +26,7 @@ ESPN_CALENDAR_TZ = ZoneInfo("America/New_York")
 _SEEDED_LEAGUES_KEY = "seeded_leagues"
 _DIGEST_KEY = "digest_sent_on"
 
-SendFn = Callable[[str], Awaitable[bool]]
+DaySendFn = Callable[[date, list[tuple[Category, list[Match]]]], Awaitable[bool]]
 ResultSendFn = Callable[[Match, Category], Awaitable[bool]]
 
 
@@ -204,10 +204,10 @@ class MatchService:
                 groups.append((league, today_matches))
         return day, groups, failed
 
-    async def maybe_send_digest(
-        self, send: SendFn,
-        render: Callable[[date, list[tuple[Category, list[Match]]]], list[str]],
-    ) -> bool:
+    async def maybe_send_digest(self, send: DaySendFn, *, tz: tzinfo | None = None) -> bool:
+        """The day's fixtures once a day, soon after DIGEST_TIME (in the bot's timezone).
+
+        ``tz`` is the timezone the fixtures are shown in (the bot's one by default)."""
         settings = await self._settings.get()
         if not settings.digest or settings.paused:
             return False
@@ -219,13 +219,11 @@ class MatchService:
         if await self._db.get_value(_DIGEST_KEY) == today:
             return False
 
-        day, groups, failed = await self.day_overview(now.date())
+        day, groups, failed = await self.day_overview(tz=tz)
         if failed and not groups:
             return False  # ESPN is down — try again on the next tick
         if groups:
-            for chunk in render(day, groups):
-                if not await send(chunk):
-                    break
+            await send(day, groups)
         await self._db.set_value(_DIGEST_KEY, today)
         log.info("Анонс матчей на %s: %d турниров", today, len(groups))
         return bool(groups)

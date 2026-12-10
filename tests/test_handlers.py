@@ -4,7 +4,8 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from bot.catalog import EPL
+from bot.cardmaker import DayPost
+from bot.catalog import EPL, UCL
 from bot.config import MOSCOW_TZ
 from bot.espn import Match, TeamScore
 from bot.handlers import _publish, _write_post, show_today
@@ -48,7 +49,9 @@ class FakeMessage:
         self.deleted = True
 
     async def answer(self, text, **kwargs):
-        self.replies.append(FakeMessage(text))
+        message = FakeMessage(text)
+        message.markup = kwargs.get("reply_markup")
+        self.replies.append(message)
 
     async def answer_photo(self, photo, **kwargs):
         return await self.reply_photo(photo, **kwargs)
@@ -62,57 +65,64 @@ class FakeCallback:
         self.answers.append(text or "")
 
 
-def today_app(fixtures, cards, failed=()):
-    moscow_day = fixtures[0].kickoff.astimezone(MOSCOW_TZ).date()
-    groups = [(EPL, fixtures)]
+def today_app(groups, posts, failed=(), channel=True):
+    day = datetime(2026, 12, 5, tzinfo=timezone.utc).date()
+    calls = []
 
     async def overview(*, tz):
         assert tz == MOSCOW_TZ
-        return moscow_day, groups, list(failed)
+        return day, groups, list(failed)
 
-    async def make_day(day, actual_groups, tz):
-        assert (day, actual_groups, tz) == (moscow_day, groups, MOSCOW_TZ)
-        return cards
-
-    async def settings():
-        return SimpleNamespace(paused=False)
+    async def day_posts(actual_day, actual_groups, tz, *, tz_label, signature):
+        calls.append((actual_day, actual_groups, tz, tz_label, signature))
+        return posts
 
     return SimpleNamespace(matches=SimpleNamespace(day_overview=overview),
-                           cards=SimpleNamespace(make_day=make_day),
-                           settings=SimpleNamespace(get=settings),
-                           config=SimpleNamespace(tz=timezone.utc))
+                           cards=SimpleNamespace(day_posts=day_posts, calls=calls),
+                           channel=object() if channel else None,
+                           config=SimpleNamespace(tz=timezone.utc, post_signature="FUTERA"))
 
 
-def test_today_sends_the_card_with_the_match_text():
-    fixture = Match("1", "eng.1", datetime(2026, 12, 4, 21, 30, tzinfo=timezone.utc),
-                    "post", "STATUS_FULL_TIME", True, "",
-                    TeamScore("1", "Chelsea", 2, None, True),
-                    TeamScore("2", "Liverpool", 1, None, False))
+FIXTURE = Match("1", "eng.1", datetime(2026, 12, 4, 21, 30, tzinfo=timezone.utc),
+                "post", "STATUS_FULL_TIME", True, "",
+                TeamScore("1", "Chelsea", 2, None, True), TeamScore("2", "Liverpool", 1, None, False))
+
+
+def test_today_sends_a_card_per_competition_with_the_channel_button():
+    groups = [(UCL, [FIXTURE]), (EPL, [FIXTURE])]
+    posts = [DayPost(UCL, b"ucl-card", "🏆 <b>Лига чемпионов</b>\n\nсписок\n\nFUTERA"),
+             DayPost(EPL, b"epl-card", "🏴 <b>АПЛ</b>\n\nFUTERA")]
+    app = today_app(groups, posts)
     request = FakeMessage("📅 Матчи сегодня")
-    asyncio.run(show_today(request, today_app([fixture], [b"card"])))
+    asyncio.run(show_today(request, app))
 
-    [photo] = request.replies
-    assert photo.sent_photo.filename == "futera-matches-2026-12-05-1.jpg"
-    assert "5 декабря</b> · МСК" in photo.caption
-    assert "Челси 2:1 Ливерпуль" in photo.caption
-    assert photo.markup is None  # the collapsed menu must not pop open again
+    ucl, epl = request.replies
+    assert ucl.sent_photo.filename == "futera-ucl-2026-12-05.jpg"
+    assert ucl.caption.startswith("🏆 <b>Лига чемпионов</b>")
+    assert epl.sent_photo.filename == "futera-epl-2026-12-05.jpg"
+    publish = NewsAction.unpack(ucl.markup.inline_keyboard[0][0].callback_data)
+    assert publish.action == "pub" and epl.markup is not None
+    assert app.cards.calls[0][2:] == (MOSCOW_TZ, "МСК", "FUTERA")
 
 
-def test_today_keeps_long_schedule_and_partial_failure_as_text():
-    kickoff = datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)
-    fixtures = [Match(str(i), "eng.1", kickoff, "pre", "STATUS_SCHEDULED", False, "",
-                      TeamScore("1", f"Academy United Athletic {i}", None, None, False),
-                      TeamScore("2", f"Royal Football Athletic City {i}", None, None, False))
-                for i in range(24)]
+def test_today_long_list_missing_card_and_partial_failure():
+    posts = [DayPost(EPL, b"card", "🏴 <b>АПЛ</b>", rest="<code>18:00</code> A — B"),
+             DayPost(UCL, None, "🏆 <b>Лига чемпионов</b>\n\n<code>23:00</code> C — D")]
     request = FakeMessage("📅 Матчи сегодня")
-    asyncio.run(show_today(request, today_app(fixtures, [b"page-1", b"page-2"], ["Бундеслига"])))
+    asyncio.run(show_today(request, today_app([(EPL, [FIXTURE])], posts, ["Бундеслига"],
+                                              channel=False)))
 
-    first, second, schedule, warning = request.replies
-    assert first.caption is None and second.caption is None
-    assert first.sent_photo.filename.endswith("-1.jpg")
-    assert second.sent_photo.filename.endswith("-2.jpg")
-    assert schedule.text.count("<code>18:00</code>") == len(fixtures)
+    card, rest, text_only, warning = request.replies
+    assert card.caption == "🏴 <b>АПЛ</b>" and card.markup is None  # no channel configured
+    assert rest.text == "<code>18:00</code> A — B"
+    assert text_only.text.endswith("C — D") and not hasattr(text_only, "sent_photo")
     assert "Расписание загружено не полностью: Бундеслига" in warning.text
+
+
+def test_today_without_matches():
+    request = FakeMessage("📅 Матчи сегодня")
+    asyncio.run(show_today(request, today_app([], [])))
+    assert request.replies[0].text == "📅 Сегодня матчей отслеживаемых турниров нет."
 
 
 RECORD = NewsRecord(id="n1", source="sportsru", lang="ru", url="https://ru.example/1",
