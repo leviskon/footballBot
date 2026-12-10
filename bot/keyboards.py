@@ -59,7 +59,8 @@ class NewsAction(CallbackData, prefix="n"):
     # "post" — write a post about news ``item``; "mpost" — about ESPN match ``item`` ("0" in
     # older messages: the result text of this message); "repost" / "rempost" — another
     # version of the post in this message; "cut" / "spice" — the same post shorter /
-    # sharper; "pub" — copy this post to the channel.
+    # sharper; "pub" — copy this post to the channel; "puba" — copy the album whose message
+    # ids are ``item`` («12.13»).
     action: str
     item: str
 
@@ -142,6 +143,13 @@ def publish_keyboard() -> InlineKeyboardMarkup:
     """Under a ready card (the day's matches): copy it to the channel as it is."""
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
         text="📢 В канал", callback_data=NewsAction(action="pub", item="-").pack())]])
+
+
+def album_publish_keyboard(message_ids: Sequence[int]) -> InlineKeyboardMarkup:
+    """Under the note that follows an album (a split table): copy the whole album."""
+    item = ".".join(str(i) for i in message_ids)
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="📢 В канал", callback_data=NewsAction(action="puba", item=item).pack())]])
 
 
 def published_keyboard(link: str | None) -> InlineKeyboardMarkup:

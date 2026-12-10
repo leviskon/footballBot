@@ -71,6 +71,26 @@ def lift_dark(crest: Image.Image) -> Image.Image:
     return canvas
 
 
+SPLIT_FROM = 21  # a table this long becomes two pictures: one would be too small to read
+
+
+def split_tables(tables: Sequence[Table]) -> list[list[Table]]:
+    """The tables of each picture: a long league table (36 teams of a European league phase)
+    is cut in two halves, places 1–18 and 19–36; groups stay together."""
+    tables = list(tables)[:MAX_GROUPS]
+    if len(tables) != 1 or len(tables[0].rows) < SPLIT_FROM:
+        return [tables]
+    table = tables[0]
+    half = (len(table.rows) + 1) // 2
+    return [[Table(table.name, table.rows[:half])], [Table(table.name, table.rows[half:])]]
+
+
+def places(tables: Sequence[Table]) -> str:
+    """«МЕСТА 1–18» for one part of a split table."""
+    ranks = [row.rank for table in tables for row in table.rows if row.rank]
+    return f"МЕСТА {min(ranks)}–{max(ranks)}" if ranks else ""
+
+
 def zone(note: str) -> tuple[str, RGB] | None:
     lowered = note.lower()
     for key, label, color in _ZONES:

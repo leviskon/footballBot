@@ -14,7 +14,7 @@ from bot.render import table_labels
 from bot.settings import SettingsStore
 from bot.daycard import THEMES
 from bot.storage import Storage
-from bot.tablecard import render_table_card, zone
+from bot.tablecard import places, render_table_card, split_tables, zone
 
 
 def png(color, size=(120, 120)) -> bytes:
@@ -186,3 +186,17 @@ def test_lineups_of_top_matches_are_sent_once_when_announced(tmp_path):
             await db.close()
 
     asyncio.run(scenario())
+
+
+def test_long_tables_are_split_in_two_pictures():
+    rows = tuple(Standing(i, str(i), f"T{i}", None, 6, 1, 1, 1, 0, 3) for i in range(1, 37))
+    top, bottom = split_tables([Table("League Phase", rows)])
+    assert [len(t.rows) for t in top + bottom] == [18, 18]
+    assert places(top) == "МЕСТА 1–18" and places(bottom) == "МЕСТА 19–36"
+    assert split_tables([Table("", rows[:20])]) == [[Table("", rows[:20])]]
+    groups = [Table(f"Group A{i}", rows[:4]) for i in range(1, 7)]
+    assert split_tables(groups) == [groups[:4]]  # groups: one picture, the top division
+    half = Image.open(io.BytesIO(render_table_card(
+        "Лига чемпионов", "ОБЩИЙ ЭТАП  •  МЕСТА 1–18", top, {}, brand="", brand_logo=None,
+        league_logo=None, key="ucl")))
+    assert half.height < 1800  # roomy rows again, readable on a phone

@@ -13,7 +13,7 @@ from pathlib import Path
 from .cards import CardEvent, CardTeam, ResultCard, render_card
 from .catalog import Category
 from .daycard import render_league_card
-from .tablecard import MAX_GROUPS, render_table_card
+from .tablecard import MAX_GROUPS, places, render_table_card, split_tables
 from .config import MOSCOW_TZ
 from .daycard import FUTERA_THEME, THEMES
 from .espn import Lineup, Match, TeamScore, fetch_league_logo, fetch_standings
@@ -37,6 +37,15 @@ HERO_WINDOW_SEC = 12 * 3600  # match reports published up to this long after kic
 HERO_CANDIDATES = 3
 _NAMES_KEY = "ru_surnames"
 BRAND_LOGO = Path(__file__).resolve().parent / "assets" / "brand.png"
+
+
+@dataclass(frozen=True, slots=True)
+class TablePost:
+    """A competition's standings: one picture, or two for a 36-team table."""
+
+    league: Category
+    photos: tuple[bytes, ...]
+    caption: str  # HTML, shown under the first picture
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,9 +207,9 @@ class CardMaker:
             log.info("Часть эмблем для %s не успела загрузиться", what)
         return logos
 
-    async def table_post(self, league: Category, day: date, *, signature: str = "") -> DayPost:
-        """The competition's standings as a FUTERA card. Raises ``FetchError`` when ESPN
-        has no table for it."""
+    async def table_post(self, league: Category, day: date, *, signature: str = "") -> TablePost:
+        """The competition's standings as FUTERA cards (a long table is split in two).
+        Raises ``FetchError`` when ESPN has no table for it."""
         code = league.espn_code or ""
         tables, league_logo = await asyncio.gather(fetch_standings(self._http, code),
                                                    fetch_league_logo(self._http, code))
@@ -209,11 +218,15 @@ class CardMaker:
         logos = await self._logos([*urls, *([league_logo] if league_logo else [])],
                                   f"таблицы {league.name}")
         heading, subtitle = table_labels(league, tables, day)
-        photo = await asyncio.to_thread(
-            render_table_card, league.name, subtitle, tables, logos, brand=self._brand,
-            brand_logo=self._brand_logo, league_logo=logos.get(league_logo or ""),
-            key=league.key)
-        return DayPost(league, photo, heading + signature_block(signature))
+        parts = split_tables(tables)
+        photos = []
+        for part in parts:
+            label = "  •  ".join(filter(None, (subtitle, places(part) if len(parts) > 1 else "")))
+            photos.append(await asyncio.to_thread(
+                render_table_card, league.name, label, part, logos, brand=self._brand,
+                brand_logo=self._brand_logo, league_logo=logos.get(league_logo or ""),
+                key=league.key))
+        return TablePost(league, tuple(photos), heading + signature_block(signature))
 
     async def lineup_post(self, match: Match, league: Category,
                           lineups: tuple[Lineup, Lineup], *, signature: str = "") -> DayPost:

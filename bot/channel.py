@@ -7,6 +7,7 @@ The bot must be an administrator of the channel with the «Post messages» right
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -46,10 +47,14 @@ class Channel:
             return "у бота нет права «Публикация сообщений» — включи его в настройках канала"
         return None
 
-    async def publish(self, from_chat_id: int, message_id: int) -> int:
-        """Copy a post into the channel. Returns the id of the channel message."""
-        copied = await self._bot.copy_message(self.chat_id, from_chat_id, message_id)
-        return copied.message_id
+    async def publish(self, from_chat_id: int, message_id: int | Sequence[int]) -> int:
+        """Copy a post into the channel — one message or an album (several pictures stay
+        one album). Returns the id of the (first) channel message."""
+        if isinstance(message_id, int):
+            copied = await self._bot.copy_message(self.chat_id, from_chat_id, message_id)
+            return copied.message_id
+        album = await self._bot.copy_messages(self.chat_id, from_chat_id, list(message_id))
+        return album[0].message_id
 
     def link(self, message_id: int) -> str | None:
         """A link to a channel message (for private channels it opens for members only)."""

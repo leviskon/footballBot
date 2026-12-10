@@ -27,6 +27,7 @@ class FakeMessage:
         self.replies: list[FakeMessage] = []
         self.deleted = False
         self.markup = None
+        self.albums: list[list[FakeMessage]] = []
 
     @property
     def html_text(self):
@@ -63,6 +64,18 @@ class FakeMessage:
 
     async def answer_photo(self, photo, **kwargs):
         return await self.reply_photo(photo, **kwargs)
+
+    async def answer_media_group(self, media, **kwargs):
+        album = []
+        for item in media:
+            message = FakeMessage(photo=[SimpleNamespace(file_id="f")])
+            message.caption, message.sent_photo = item.caption, item.media
+            album.append(message)
+        self.albums.append(album)
+        return album
+
+    async def edit_reply_markup(self, reply_markup=None, **kwargs):
+        self.markup = reply_markup
 
 
 class FakeCallback:
@@ -396,7 +409,8 @@ def test_error_message_has_no_channel_button():
 
 
 def test_table_button_sends_the_card_with_the_channel_button():
-    from bot.catalog import EPL, UCL
+    from bot.cardmaker import TablePost
+    from bot.catalog import EPL, UCL, UEL
     from bot.handlers import _send_table
     from bot.net import FetchError
 
@@ -404,9 +418,10 @@ def test_table_button_sends_the_card_with_the_channel_button():
 
     async def table_post(league, day, *, signature):
         calls.append((league.key, signature))
-        if league.key == "ucl":
+        if league.key == "uel":
             raise FetchError("HTTP 500")
-        return DayPost(league, b"table", "🏴 <b>Таблица АПЛ после 14-го тура</b>")
+        photos = (b"top", b"bottom") if league.key == "ucl" else (b"table",)
+        return TablePost(league, photos, f"<b>Таблица {league.short}</b>")
 
     app = SimpleNamespace(cards=SimpleNamespace(table_post=table_post), channel=object(),
                           config=SimpleNamespace(post_signature="FUTERA"))
@@ -414,9 +429,36 @@ def test_table_button_sends_the_card_with_the_channel_button():
     asyncio.run(_send_table(chooser, EPL, app))
     [card] = chooser.replies
     assert card.sent_photo.filename.startswith("futera-table-epl-")
-    assert card.caption == "🏴 <b>Таблица АПЛ после 14-го тура</b>"
+    assert card.caption == "<b>Таблица АПЛ</b>"
     assert NewsAction.unpack(card.markup.inline_keyboard[0][0].callback_data).action == "pub"
 
+    # 36 teams: two pictures as one album, the channel button in a note under it.
     asyncio.run(_send_table(chooser, UCL, app))
+    [album] = chooser.albums
+    assert [m.caption for m in album] == ["<b>Таблица Лига чемпионов</b>", None]
+    note = chooser.replies[-1]
+    assert "2 картинки одним альбомом" in note.text
+    publish = NewsAction.unpack(note.markup.inline_keyboard[0][0].callback_data)
+    assert publish.action == "puba"
+    assert publish.item == ".".join(str(m.message_id) for m in album)
+
+    asyncio.run(_send_table(chooser, UEL, app))
     assert chooser.replies[-1].text.startswith("⚠️ ESPN не отдал таблицу")
-    assert calls == [("epl", "FUTERA"), ("ucl", "FUTERA")]
+    assert calls == [("epl", "FUTERA"), ("ucl", "FUTERA"), ("uel", "FUTERA")]
+
+
+def test_album_is_published_whole():
+    from bot.channel import Channel
+
+    class Bot:
+        copied = None
+
+        async def copy_messages(self, chat_id, from_chat_id, message_ids):
+            Bot.copied = (chat_id, from_chat_id, message_ids)
+            return [SimpleNamespace(message_id=70), SimpleNamespace(message_id=71)]
+
+    note = FakeMessage("таблица")
+    app = SimpleNamespace(channel=Channel(Bot(), "@futera"))
+    asyncio.run(_publish(FakeCallback(), note, app, album=[12, 13]))
+    assert Bot.copied == ("@futera", 1, [12, 13])
+    assert note.markup.inline_keyboard[0][0].url == "https://t.me/futera/70"

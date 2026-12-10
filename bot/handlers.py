@@ -15,7 +15,8 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject, CommandStart, Filter, or_f
 from aiogram.types import (
-    BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, LinkPreviewOptions, Message,
+    BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions,
+    Message,
     ReplyKeyboardMarkup,
 )
 
@@ -23,13 +24,15 @@ from . import texts
 from .catalog import ALL_CATEGORY_KEYS, CATEGORY_BY_KEY, Category
 from .config import MOSCOW_TZ
 from .keyboards import (
-    REMOVE_MENU, Btn, NewsAction, SettingsAction, TableAction, main_menu, post_keyboard,
+    REMOVE_MENU, Btn, NewsAction, album_publish_keyboard, SettingsAction, TableAction, main_menu, post_keyboard,
     publish_keyboard, published_keyboard, settings_keyboard, tables_keyboard,
 )
 from .matches import tracked_leagues
 from .net import FetchError
 from .notifier import DeliveryError
-from .render import fit_post, parse_post, post_from_html, render_post, render_result
+from .render import (
+    fit_post, league_genitive, parse_post, post_from_html, render_post, render_result,
+)
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
@@ -211,10 +214,21 @@ async def _send_table(message: Message, league: Category, app: App) -> None:
         log.exception("Не удалось нарисовать таблицу %s", league.name)
         await message.answer("⚠️ Не получилось нарисовать таблицу. Подробности в logs/bot.log.")
         return
-    keyboard = publish_keyboard() if app.channel is not None else None
-    await message.answer_photo(
-        BufferedInputFile(post.photo or b"", f"futera-table-{league.key}-{day}.jpg"),
-        caption=post.caption, reply_markup=keyboard)
+    name = f"futera-table-{league.key}-{day}"
+    if len(post.photos) == 1:
+        keyboard = publish_keyboard() if app.channel is not None else None
+        await message.answer_photo(BufferedInputFile(post.photos[0], f"{name}.jpg"),
+                                   caption=post.caption, reply_markup=keyboard)
+        return
+    album = await message.answer_media_group([
+        InputMediaPhoto(media=BufferedInputFile(photo, f"{name}-{index}.jpg"),
+                        caption=post.caption if index == 1 else None)
+        for index, photo in enumerate(post.photos, 1)])
+    if app.channel is not None:  # an album cannot carry buttons: they go in a note under it
+        await message.answer(
+            f"{league.emoji} Таблица {esc(league_genitive(league))} — "
+            f"{len(album)} картинки одним альбомом",
+            reply_markup=album_publish_keyboard([m.message_id for m in album]))
 
 
 async def do_pause(message: Message, app: App) -> None:
@@ -280,6 +294,9 @@ async def on_news_action(callback: CallbackQuery, callback_data: NewsAction, app
         await _tweak_post(callback, message, callback_data.action, app)
     elif callback_data.action == "pub":
         await _publish(callback, message, app)
+    elif callback_data.action == "puba":
+        ids = [int(i) for i in callback_data.item.split(".") if i.isdigit()]
+        await _publish(callback, message, app, album=ids)
     else:
         await callback.answer()
 
@@ -516,8 +533,10 @@ def _has_cover(markup: InlineKeyboardMarkup | None) -> bool:
         for row in markup.inline_keyboard for button in row)
 
 
-async def _publish(callback: CallbackQuery, message: Message, app: App) -> None:
-    """«📢 В канал»: copy the written post (photo and caption, no buttons) to the channel."""
+async def _publish(callback: CallbackQuery, message: Message, app: App, *,
+                   album: list[int] | None = None) -> None:
+    """«📢 В канал»: copy the written post (photo and caption, no buttons) to the channel;
+    for ``album`` — those messages, as one album, instead of this one."""
     channel = app.channel
     if channel is None:
         await callback.answer("Канал не подключён: добавь CHANNEL_ID в .env и перезапусти бота.",
@@ -530,7 +549,7 @@ async def _publish(callback: CallbackQuery, message: Message, app: App) -> None:
     _publishing.add(key)
     try:
         try:
-            channel_message = await channel.publish(message.chat.id, message.message_id)
+            channel_message = await channel.publish(message.chat.id, album or message.message_id)
         except TelegramForbiddenError:
             await callback.answer("Бот не может писать в канал: проверь, что он администратор "
                                   "с правом «Публикация сообщений».", show_alert=True)
