@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, tzinfo
 from pathlib import Path
@@ -13,12 +13,18 @@ from pathlib import Path
 from .cards import CardEvent, CardTeam, ResultCard, render_card
 from .catalog import Category
 from .daycard import render_league_card
-from .espn import Match, TeamScore
+from .tablecard import MAX_GROUPS, render_table_card
+from .config import MOSCOW_TZ
+from .daycard import FUTERA_THEME, THEMES
+from .espn import Lineup, Match, TeamScore, fetch_league_logo, fetch_standings
+from .lineupcard import Side, render_lineup_card, side_colors
 from .net import FetchError, HttpClient
-from .render import render_league_day, signature_block, team_name
+from .render import (
+    format_day, render_league_day, signature_block, stage_label, table_labels, team_name,
+)
 from .photos import PhotoFinder
 from .storage import Storage
-from .textutil import fold
+from .textutil import esc, fold
 from .writer import LLMError, PostWriter
 
 log = logging.getLogger(__name__)
@@ -177,12 +183,8 @@ class CardMaker:
         )
         return await asyncio.to_thread(render_card, card)
 
-    async def day_posts(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
-                        tz: tzinfo, *, signature: str = "") -> list[DayPost]:
-        """A card and a caption for every competition of the day, in the given order."""
-        urls = dict.fromkeys(url for _, fixtures in groups for match in fixtures
-                             for url in (match.home.logo, match.away.logo, match.league_logo)
-                             if url)
+    async def _logos(self, urls: Iterable[str], what: str) -> dict[str, bytes | None]:
+        """Crests and logos for a card, loaded in parallel; whatever is late is left out."""
         logos: dict[str, bytes | None] = {}
 
         async def load_logo(url: str) -> None:
@@ -191,9 +193,60 @@ class CardMaker:
 
         try:
             async with asyncio.timeout(DAY_LOGO_TIMEOUT_SEC):
-                await asyncio.gather(*(load_logo(url) for url in urls))
+                await asyncio.gather(*(load_logo(url) for url in dict.fromkeys(urls)))
         except TimeoutError:
-            log.info("Часть эмблем для расписания на %s не успела загрузиться", day)
+            log.info("Часть эмблем для %s не успела загрузиться", what)
+        return logos
+
+    async def table_post(self, league: Category, day: date, *, signature: str = "") -> DayPost:
+        """The competition's standings as a FUTERA card. Raises ``FetchError`` when ESPN
+        has no table for it."""
+        code = league.espn_code or ""
+        tables, league_logo = await asyncio.gather(fetch_standings(self._http, code),
+                                                   fetch_league_logo(self._http, code))
+        tables = tables[:MAX_GROUPS]
+        urls = [row.logo for table in tables for row in table.rows if row.logo]
+        logos = await self._logos([*urls, *([league_logo] if league_logo else [])],
+                                  f"таблицы {league.name}")
+        heading, subtitle = table_labels(league, tables, day)
+        photo = await asyncio.to_thread(
+            render_table_card, league.name, subtitle, tables, logos, brand=self._brand,
+            brand_logo=self._brand_logo, league_logo=logos.get(league_logo or ""),
+            key=league.key)
+        return DayPost(league, photo, heading + signature_block(signature))
+
+    async def lineup_post(self, match: Match, league: Category,
+                          lineups: tuple[Lineup, Lineup], *, signature: str = "") -> DayPost:
+        """Both starting elevens as a FUTERA card with a one-line caption."""
+        home, away = lineups
+        names = [p.name for lineup in lineups for p in lineup.starters]
+        surnames, logos = await asyncio.gather(
+            self._surnames(names),
+            self._logos([url for url in (home.logo, away.logo, match.league_logo) if url],
+                        f"составов {match.id}"))
+        home_name, away_name = team_name(home.name), team_name(away.name)
+        home_color, away_color = side_colors(home, away, THEMES.get(league.key, FUTERA_THEME))
+        kickoff = match.kickoff.astimezone(MOSCOW_TZ)
+        stage = stage_label([match])
+        subtitle = "  •  ".join(filter(None, (
+            league.name.upper(), stage.upper() if stage else "",
+            format_day(kickoff.date()).upper(), "ВРЕМЯ МСК")))
+        photo = await asyncio.to_thread(
+            render_lineup_card, "Составы", subtitle,
+            Side(home, home_name, home_color, surnames), Side(away, away_name, away_color, surnames),
+            logos, kickoff=kickoff.strftime("%H:%M"), brand=self._brand,
+            brand_logo=self._brand_logo, league_logo=logos.get(match.league_logo or ""),
+            key=league.key)
+        caption = (f"{league.emoji} <b>Составы: {esc(home_name)} — {esc(away_name)}</b>"
+                   + signature_block(signature))
+        return DayPost(league, photo, caption)
+
+    async def day_posts(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
+                        tz: tzinfo, *, signature: str = "") -> list[DayPost]:
+        """A card and a caption for every competition of the day, in the given order."""
+        urls = [url for _, fixtures in groups for match in fixtures
+                for url in (match.home.logo, match.away.logo, match.league_logo) if url]
+        logos = await self._logos(urls, f"расписания на {day}")
 
         posts = []
         tail = signature_block(signature)

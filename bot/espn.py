@@ -244,6 +244,10 @@ class EspnClient:
                     return matches
         raise FetchError(", ".join(errors))
 
+    async def lineups(self, code: str, event_id: str) -> tuple[Lineup, Lineup] | None:
+        """Both starting elevens of a match, or None until they are announced."""
+        return await fetch_lineups(self._http, code, event_id)
+
     async def matches_on(self, code: str, days: Iterable[date]) -> list[Match]:
         """Matches of a competition on several days, deduplicated and sorted by kickoff.
 
@@ -265,3 +269,170 @@ class EspnClient:
         if errors and len(errors) == len(days):
             raise errors[0]
         return sorted(by_id.values(), key=lambda m: (m.kickoff, m.id))
+
+
+# ---------------------------------------------------------------------- standings
+
+STANDINGS_HOSTS = (
+    "https://site.api.espn.com/apis/v2/sports/soccer/{code}/standings",
+    "https://site.web.api.espn.com/apis/v2/sports/soccer/{code}/standings",
+)
+SUMMARY_HOSTS = (
+    "https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/summary",
+    "https://site.web.api.espn.com/apis/site/v2/sports/soccer/{code}/summary",
+)
+LEAGUE_TIMEOUT_SEC = 12
+
+
+@dataclass(frozen=True, slots=True)
+class Standing:
+    rank: int
+    team_id: str
+    name: str
+    logo: str | None
+    played: int
+    wins: int
+    draws: int
+    losses: int
+    goal_diff: int
+    points: int
+    zone: str = ""  # ESPN's note: «Champions League», «Relegation»…
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    name: str  # «Group A1» for a group, the competition's phase otherwise
+    rows: tuple[Standing, ...]
+
+
+def _stat(stats: dict[str, Any], name: str) -> int:
+    try:
+        return int(float(stats.get(name, 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _team_logo(team: dict[str, Any]) -> str | None:
+    logos = [l for l in team.get("logos") or [] if isinstance(l, dict) and l.get("href")]
+    default = [l for l in logos if "default" in (l.get("rel") or [])]
+    if logos:
+        return _https((default or logos)[0]["href"])
+    return _https(team.get("logo")) if isinstance(team.get("logo"), str) else None
+
+
+def parse_standings(data: Any) -> list[Table]:
+    """The competition's tables: one for a league, several for a group stage."""
+    children = data.get("children") if isinstance(data, dict) else None
+    tables: list[Table] = []
+    for child in children if isinstance(children, list) else []:
+        try:
+            entries = child["standings"]["entries"]
+            rows = []
+            for entry in entries:
+                team = entry["team"]
+                stats = {s.get("name"): s.get("value") for s in entry.get("stats") or []
+                         if isinstance(s, dict)}
+                note = entry.get("note") if isinstance(entry.get("note"), dict) else {}
+                rows.append(Standing(
+                    rank=_stat(stats, "rank"), team_id=str(team.get("id", "")),
+                    name=str(team.get("displayName") or team.get("name") or "—"),
+                    logo=_team_logo(team), played=_stat(stats, "gamesPlayed"),
+                    wins=_stat(stats, "wins"), draws=_stat(stats, "ties"),
+                    losses=_stat(stats, "losses"), goal_diff=_stat(stats, "pointDifferential"),
+                    points=_stat(stats, "points"), zone=str(note.get("description") or ""),
+                ))
+        except (KeyError, TypeError, AttributeError) as exc:
+            log.debug("Пропущена некорректная таблица: %r", exc)
+            continue
+        if rows:
+            ordered = sorted(rows, key=lambda r: (r.rank or 999, -r.points))
+            tables.append(Table(str(child.get("name") or ""), tuple(ordered)))
+    return tables
+
+
+# ------------------------------------------------------------------------ lineups
+
+@dataclass(frozen=True, slots=True)
+class Player:
+    name: str
+    number: str
+    position: str  # ESPN's abbreviation: «G», «CD-L», «AM-R», «F»…
+    place: int  # formation place (1 — goalkeeper); 0 for substitutes
+
+
+@dataclass(frozen=True, slots=True)
+class Lineup:
+    team_id: str
+    name: str
+    logo: str | None
+    color: str | None
+    formation: str  # «4-2-3-1»; empty when ESPN does not say
+    starters: tuple[Player, ...]
+    subs: tuple[Player, ...] = ()
+    alt_color: str | None = None
+
+
+def parse_lineups(data: Any) -> tuple[Lineup, Lineup] | None:
+    """Home and away starting elevens, once both are announced (11 starters each)."""
+    rosters = data.get("rosters") if isinstance(data, dict) else None
+    if not isinstance(rosters, list) or len(rosters) < 2:
+        return None
+    lineups: dict[str, Lineup] = {}
+    for roster in rosters:
+        try:
+            team = roster["team"]
+            starters, subs = [], []
+            for item in roster.get("roster") or []:
+                athlete = item.get("athlete") or {}
+                player = Player(
+                    name=str(athlete.get("displayName") or athlete.get("shortName") or "—"),
+                    number=str(item.get("jersey") or ""),
+                    position=str((item.get("position") or {}).get("abbreviation") or ""),
+                    place=int(item.get("formationPlace") or 0),
+                )
+                (starters if item.get("starter") else subs).append(player)
+            lineup = Lineup(str(team.get("id", "")), str(team.get("displayName") or "—"),
+                            _team_logo(team), team.get("color"),
+                            str(roster.get("formation") or ""), tuple(starters), tuple(subs),
+                            team.get("alternateColor"))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            log.debug("Пропущен некорректный состав: %r", exc)
+            return None
+        lineups[str(roster.get("homeAway") or len(lineups))] = lineup
+    home, away = lineups.get("home"), lineups.get("away")
+    if home is None or away is None or len(home.starters) != 11 or len(away.starters) != 11:
+        return None
+    return home, away
+
+
+async def _fetch_first(http: HttpClient, hosts: tuple[str, ...], code: str,
+                       params: dict[str, str] | None = None) -> Any:
+    errors = []
+    for endpoint in hosts:
+        try:
+            async with asyncio.timeout(LEAGUE_TIMEOUT_SEC):
+                return await http.fetch_json(endpoint.format(code=code), params=params)
+        except TimeoutError:
+            errors.append(f"{endpoint.split('/', 3)[2]}: таймаут")
+        except FetchError as exc:
+            errors.append(f"{endpoint.split('/', 3)[2]}: {exc}")
+    raise FetchError(", ".join(errors))
+
+
+async def fetch_standings(http: HttpClient, code: str) -> list[Table]:
+    tables = parse_standings(await _fetch_first(http, STANDINGS_HOSTS, code))
+    if not tables:
+        raise FetchError("в ответе нет таблицы")
+    return tables
+
+
+async def fetch_league_logo(http: HttpClient, code: str) -> str | None:
+    """The competition's logo (from its scoreboard, which always names the league)."""
+    try:
+        return _league_logo(await _fetch_first(http, SCOREBOARD_HOSTS, code))
+    except FetchError:
+        return None
+
+
+async def fetch_lineups(http: HttpClient, code: str, event_id: str) -> tuple[Lineup, Lineup] | None:
+    return parse_lineups(await _fetch_first(http, SUMMARY_HOSTS, code, {"event": event_id}))

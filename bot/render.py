@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, tzinfo
 
 from .catalog import CATEGORY_BY_KEY, ENTITY_BY_NAME, EXTRA_TEAM_NAMES, CATEGORIES, Category
-from .espn import Match, TeamScore
+from .espn import Match, Table, TeamScore
 from .sources import SOURCE_BY_KEY
 from .storage import NewsRecord
 from .textutil import esc, fold, hashtag, truncate
@@ -116,6 +116,30 @@ def hot_line(outlets: int) -> str:
             f"{plural(outlets, 'источник', 'источника', 'источников')}")
 
 
+# Deal news in an insider's words: «Here we go», an exclusive, a medical, an agreement…
+# («here we go soon» is not a done deal yet).
+_DEAL_RE = re.compile(
+    r"here we go(?![!.,\s]*soon)|\bexclusive\b|\bmedicals?\b|\bagree(?:s|d|ment)?\b"
+    r"|\bsign(?:s|ed|ing)?\b|\bcomplete[sd]?\b|\bdeal\b|\bcontract\b"
+    r"|\bextend(?:s|ed)?\b|\bjoin(?:s|ed)?\b|\bbid\b|\bapproach\b|\bsacked\b|\bappoint(?:s|ed)?\b"
+    r"|\besclusiva\b|\bufficiale\b|\baccordo\b|visite mediche|\bfatta\b|\bfirma\b",
+    re.IGNORECASE)
+# «Arteta: “…”» — somebody's words, not a scoop.
+_QUOTE_TITLE_RE = re.compile(r"^[^:“\"«]{0,80}:\s*[“\"«]|^[“\"«]")
+
+
+def urgent_line(record: NewsRecord) -> str:
+    """«🚨 Срочно» above deal news from a transfer insider; empty for anything else."""
+    source = SOURCE_BY_KEY.get(record.source)
+    if source is None or not source.insider:
+        return ""
+    title = re.sub(r"^[^\w“\"«]+", "", record.title)  # emoji in front
+    if _QUOTE_TITLE_RE.search(title) or not _DEAL_RE.search(title):
+        return ""
+    label = " · Here we go!" if re.search(r"here we go(?![!.,\s]*soon)", title, re.IGNORECASE) else ""
+    return f"🚨 <b>Срочно</b> · инсайд: {esc(source.name)}{label}"
+
+
 def render_news(record: NewsRecord, tz: tzinfo, *, hot: int = 0) -> str:
     """A news item for the editor. ``hot`` — how many outlets carry the story, when there
     are enough of them to mark it «🔥 Горячее»."""
@@ -125,7 +149,7 @@ def render_news(record: NewsRecord, tz: tzinfo, *, hot: int = 0) -> str:
     meta.append(source.name if source else record.source)
     meta.append(format_time(record.published_at, tz))
 
-    lines = [hot_line(hot)] if hot else []
+    lines = [line for line in (urgent_line(record), hot_line(hot) if hot else "") if line]
     lines += [f"<i>{esc(' · '.join(meta))}</i>", "", f"<b>{esc(record.title)}</b>"]
     summary = record.summary
     if source and source.telegram:
@@ -224,6 +248,27 @@ _GENITIVE = {
     "ligue1": "Лиги 1", "ucl": "Лиги чемпионов", "uel": "Лиги Европы",
     "uecl": "Лиги конференций", "unl": "Лиги наций",
 }
+
+
+def league_genitive(league: Category) -> str:
+    return _GENITIVE.get(league.key, league.name)
+
+
+_PHASES = {"league phase": "ОБЩИЙ ЭТАП"}
+
+
+def table_labels(league: Category, tables: Sequence[Table], day: date) -> tuple[str, str]:
+    """The caption of a standings card («🏴 Таблица АПЛ после 14-го тура», HTML) and the
+    subtitle on the card («ТУРНИРНАЯ ТАБЛИЦА • ПОСЛЕ 14-ГО ТУРА»)."""
+    rounds = {row.played for table in tables for row in table.rows}
+    after = f"после {max(rounds)}-го тура" if len(rounds) == 1 and max(rounds) > 0 else ""
+    heading = f"{league.emoji} <b>Таблица {esc(league_genitive(league))}"
+    heading += f" {after}</b>" if after else f" на {format_day(day)}</b>"
+    if len(tables) > 1:
+        phase = "ГРУППОВОЙ ЭТАП"
+    else:
+        phase = _PHASES.get(tables[0].name.lower(), "ТУРНИРНАЯ ТАБЛИЦА") if tables else ""
+    return heading, "  •  ".join(filter(None, (phase, (after or format_day(day)).upper())))
 
 
 def render_league_day(day: date, league: Category, matches: Sequence[Match],

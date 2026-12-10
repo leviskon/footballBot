@@ -24,7 +24,7 @@ from .photos import PhotoFinder
 from .catalog import Category
 from .classifier import Classifier
 from .config import MOSCOW_TZ, Config
-from .espn import EspnClient, Match
+from .espn import EspnClient, Lineup, Match
 from .matches import MatchService
 from .net import HttpClient
 from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector, StoryGroup
@@ -203,6 +203,20 @@ class App:
             delivered |= sent
         return delivered
 
+    async def _send_lineups(self, match: Match, league: Category,
+                            lineups: tuple[Lineup, Lineup]) -> bool:
+        """Starting elevens of a top match, ready for the channel («📢 В канал»)."""
+        try:
+            post = await self.cards.lineup_post(match, league, lineups,
+                                                signature=self.config.post_signature)
+        except Exception:
+            log.exception("Не удалось нарисовать составы %s", match.id)
+            return False
+        keyboard = publish_keyboard() if self.channel is not None else None
+        if post.photo is None:
+            return False
+        return await self.notifier.broadcast_photo(post.photo, post.caption, keyboard=keyboard)
+
     async def send_latest(self, chat_id: int, count: int) -> int:
         """Send up to ``count`` of the freshest stories that were never sent before.
 
@@ -267,6 +281,16 @@ class App:
             if sent:
                 log.info("Отправлено результатов матчей: %d", sent)
             return sent
+
+    async def lineups_cycle(self) -> int:
+        try:
+            sent = await self.matches.poll_lineups(self._send_lineups)
+        except DeliveryError as exc:
+            log.warning("Telegram недоступен (%s) — составы отправлю позже", exc)
+            return 0
+        if sent:
+            log.info("Отправлено составов: %d", sent)
+        return sent
 
     async def daily_cycle(self) -> None:
         try:
@@ -343,6 +367,7 @@ class App:
             try:
                 if await self._ready():
                     await self.results_cycle()
+                    await self.lineups_cycle()
                     await self.daily_cycle()
             except asyncio.CancelledError:
                 raise

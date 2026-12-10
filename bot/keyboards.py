@@ -9,7 +9,9 @@ from aiogram.types import (
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from .catalog import CATEGORIES, OTHER
+from collections.abc import Sequence
+
+from .catalog import CATEGORIES, OTHER, Category
 from .settings import BotSettings
 from .sources import FEATURED_LABEL, LANGUAGE_CONTROLS
 
@@ -19,6 +21,7 @@ class Btn:
 
     LATEST = "📰 Последние новости"
     TODAY = "📅 Матчи сегодня"
+    TABLES = "🏆 Таблицы"
     CHECK = "🔄 Проверить сейчас"
     STATUS = "📊 Статус"
     SETTINGS = "⚙️ Настройки"
@@ -36,9 +39,9 @@ def main_menu(*, paused: bool) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=Btn.LATEST), KeyboardButton(text=Btn.TODAY)],
-            [KeyboardButton(text=Btn.CHECK), KeyboardButton(text=Btn.STATUS)],
-            [KeyboardButton(text=Btn.SETTINGS),
-             KeyboardButton(text=Btn.RESUME if paused else Btn.PAUSE),
+            [KeyboardButton(text=Btn.TABLES), KeyboardButton(text=Btn.CHECK)],
+            [KeyboardButton(text=Btn.STATUS), KeyboardButton(text=Btn.SETTINGS)],
+            [KeyboardButton(text=Btn.RESUME if paused else Btn.PAUSE),
              KeyboardButton(text=Btn.HELP)],
         ],
         resize_keyboard=True,
@@ -62,6 +65,20 @@ class NewsAction(CallbackData, prefix="n"):
 
 
 POST_BUTTON = "✍️ Сделать пост"
+
+
+class TableAction(CallbackData, prefix="t"):
+    league: str  # a competition's key: «epl», «ucl»…
+
+
+def tables_keyboard(leagues: Sequence[Category]) -> InlineKeyboardMarkup:
+    """«🏆 Таблицы»: one button per tracked competition, two per row."""
+    builder = InlineKeyboardBuilder()
+    for league in leagues:
+        builder.button(text=f"{league.emoji} {league.short}",
+                       callback_data=TableAction(league=league.key))
+    builder.adjust(2)
+    return builder.as_markup()
 
 
 class SettingsAction(CallbackData, prefix="s"):
@@ -166,7 +183,9 @@ def settings_keyboard(settings: BotSettings) -> InlineKeyboardMarkup:
                    callback_data=SettingsAction(kind="flag", value="results"))
     builder.button(text=f"{_mark(settings.digest)} 📅 Анонс дня",
                    callback_data=SettingsAction(kind="flag", value="digest"))
+    builder.button(text=f"{_mark(settings.lineups)} 🧩 Составы",
+                   callback_data=SettingsAction(kind="flag", value="lineups"))
     builder.button(text="Готово", callback_data=SettingsAction(kind="close", value="-"))
 
-    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1)
+    builder.adjust(*_pairs(len(CATEGORIES)), 1, *_pairs(len(LANGUAGE_CONTROLS)), 1, 2, 1, 1)
     return builder.as_markup()

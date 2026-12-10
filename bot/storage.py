@@ -91,6 +91,7 @@ class MatchStatus:
     SENT = "sent"
     SEEDED = "seeded"
     FAILED = "failed"
+    LINEUP = "lineup"  # a «lineup:<event id>» row: the line-up card was sent
 
 
 @dataclass(slots=True)

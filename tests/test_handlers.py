@@ -144,7 +144,7 @@ def make_app(*, fail=False, photo=b"\xff\xd8jpeg", channel=None):
         tweaks: list = []
         sources: list = []
 
-        async def tweak_post(self, post, *, shorter, source=""):
+        async def tweak_post(self, post, *, shorter, source="", record=None):
             self.tweaks.append((post, shorter))
             self.sources.append(source)
             if fail:
@@ -233,6 +233,23 @@ def test_tweak_failure_keeps_the_post():
     asyncio.run(_tweak_post(FakeCallback(), post, "cut", app))
     assert post.text.startswith("<b>⚽️ ЗАГОЛОВОК</b>")
     assert post.replies[0].text.startswith("⚠️ Нейросети сейчас перегружены")
+
+
+def test_post_written_without_the_article_comes_with_a_warning():
+    app = make_app()
+
+    async def thin_post(record):
+        return Post("🚨 ЗАГОЛОВОК\n\nТекст.", (record.image,), thin=True,
+                    problems=("цитата не на русском",))
+
+    app.writer.news_post = thin_post
+    news = FakeMessage("новость")
+    asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"), app))
+    post = news.replies[1]
+    [warning] = post.replies
+    assert warning.text.startswith("⚠️ Статья не скачалась")
+    assert "не смогла исправить: цитата не на русском" in warning.text
+    assert "Статья не скачалась" not in post.caption
 
 
 def test_without_a_photo_the_post_is_text():
@@ -376,3 +393,30 @@ def test_error_message_has_no_channel_button():
     asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"),
                             make_app(fail=True, channel=FakeChannel())))
     assert [b.text for b in news.replies[0].markup.inline_keyboard[0]] == ["🔄 Другой вариант"]
+
+
+def test_table_button_sends_the_card_with_the_channel_button():
+    from bot.catalog import EPL, UCL
+    from bot.handlers import _send_table
+    from bot.net import FetchError
+
+    calls = []
+
+    async def table_post(league, day, *, signature):
+        calls.append((league.key, signature))
+        if league.key == "ucl":
+            raise FetchError("HTTP 500")
+        return DayPost(league, b"table", "🏴 <b>Таблица АПЛ после 14-го тура</b>")
+
+    app = SimpleNamespace(cards=SimpleNamespace(table_post=table_post), channel=object(),
+                          config=SimpleNamespace(post_signature="FUTERA"))
+    chooser = FakeMessage("🏆 Какую таблицу показать?")
+    asyncio.run(_send_table(chooser, EPL, app))
+    [card] = chooser.replies
+    assert card.sent_photo.filename.startswith("futera-table-epl-")
+    assert card.caption == "🏴 <b>Таблица АПЛ после 14-го тура</b>"
+    assert NewsAction.unpack(card.markup.inline_keyboard[0][0].callback_data).action == "pub"
+
+    asyncio.run(_send_table(chooser, UCL, app))
+    assert chooser.replies[-1].text.startswith("⚠️ ESPN не отдал таблицу")
+    assert calls == [("epl", "FUTERA"), ("ucl", "FUTERA")]

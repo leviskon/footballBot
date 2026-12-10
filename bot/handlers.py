@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from aiogram import F, Router
@@ -19,12 +20,14 @@ from aiogram.types import (
 )
 
 from . import texts
-from .catalog import ALL_CATEGORY_KEYS, CATEGORY_BY_KEY
+from .catalog import ALL_CATEGORY_KEYS, CATEGORY_BY_KEY, Category
 from .config import MOSCOW_TZ
 from .keyboards import (
-    REMOVE_MENU, Btn, NewsAction, SettingsAction, main_menu, post_keyboard, publish_keyboard,
-    published_keyboard, settings_keyboard,
+    REMOVE_MENU, Btn, NewsAction, SettingsAction, TableAction, main_menu, post_keyboard,
+    publish_keyboard, published_keyboard, settings_keyboard, tables_keyboard,
 )
+from .matches import tracked_leagues
+from .net import FetchError
 from .notifier import DeliveryError
 from .render import fit_post, parse_post, post_from_html, render_post, render_result
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
@@ -175,6 +178,43 @@ async def show_today(message: Message, app: App) -> None:
                         post.league.name, day, exc)
     if failed:
         await message.answer(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
+
+
+async def show_tables(message: Message, app: App) -> None:
+    leagues = tracked_leagues(await app.settings.get())
+    if not leagues:
+        await message.answer("🏆 Турниры не выбраны: включи их в «⚙️ Настройки».")
+        return
+    await message.answer("🏆 Какую таблицу показать?", reply_markup=tables_keyboard(leagues))
+
+
+async def on_table_action(callback: CallbackQuery, callback_data: TableAction, app: App) -> None:
+    """A tournament's standings card with «📢 В канал»."""
+    message = callback.message
+    league = CATEGORY_BY_KEY.get(callback_data.league)
+    if not isinstance(message, Message) or league is None or not league.espn_code:
+        await callback.answer()
+        return
+    await callback.answer(f"Рисую таблицу: {league.name}…")
+    await _send_table(message, league, app)
+
+
+async def _send_table(message: Message, league: Category, app: App) -> None:
+    day = datetime.now(MOSCOW_TZ).date()
+    try:
+        post = await app.cards.table_post(league, day, signature=app.config.post_signature)
+    except FetchError as exc:
+        log.warning("Нет таблицы %s: %s", league.name, exc)
+        await message.answer(f"⚠️ ESPN не отдал таблицу: {esc(league.name)}. Попробуй позже.")
+        return
+    except Exception:
+        log.exception("Не удалось нарисовать таблицу %s", league.name)
+        await message.answer("⚠️ Не получилось нарисовать таблицу. Подробности в logs/bot.log.")
+        return
+    keyboard = publish_keyboard() if app.channel is not None else None
+    await message.answer_photo(
+        BufferedInputFile(post.photo or b"", f"futera-table-{league.key}-{day}.jpg"),
+        caption=post.caption, reply_markup=keyboard)
 
 
 async def do_pause(message: Message, app: App) -> None:
@@ -347,6 +387,7 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
             else:
                 text = render_post(text, signature)
             await _set_text(target, text, keyboard)
+            await _warn(target, post, first=False)
             return
 
         photo = None
@@ -368,7 +409,7 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
             log.exception("Не удалось подготовить обложку")
         if photo is not None:
             try:
-                await message.reply_photo(
+                sent = await message.reply_photo(
                     photo, caption=fit_post(post.text, signature),
                     reply_markup=keyboard)
             except TelegramBadRequest as exc:
@@ -376,10 +417,27 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
             else:
                 with contextlib.suppress(TelegramBadRequest):
                     await target.delete()
+                await _warn(sent, post, first=True)
                 return
         await _set_text(target, render_post(post.text, signature), keyboard)
+        await _warn(target, post, first=True)
     finally:
         _writing.discard(key)
+
+
+THIN_WARNING = ("⚠️ Статья не скачалась: пост написан только по заголовку и анонсу. "
+                "Проверь факты перед публикацией.")
+
+
+async def _warn(post_message: Message, post: Post, *, first: bool) -> None:
+    """A note under a post that needs a look before publishing (never part of the post)."""
+    notes = [THIN_WARNING] if post.thin and first else []
+    if post.problems:
+        notes.append("⚠️ Нейросеть не смогла исправить: " + "; ".join(post.problems)
+                     + ". Поправь вручную или нажми «🔄 Другой вариант».")
+    if notes:
+        with contextlib.suppress(TelegramAPIError):
+            await post_message.reply(esc("\n\n".join(notes)))
 
 
 async def _tweak_post(callback: CallbackQuery, message: Message, action: str,
@@ -404,8 +462,9 @@ async def _tweak_post(callback: CallbackQuery, message: Message, action: str,
     try:
         await callback.answer(TWEAKS[action])
         try:
-            source = await _post_source(message.reply_markup, app)
-            text = await writer.tweak_post(post, shorter=action == "cut", source=source)
+            source, record = await _post_source(message.reply_markup, app)
+            text = await writer.tweak_post(post, shorter=action == "cut", source=source,
+                                           record=record)
         except LLMError as exc:
             log.warning("Не удалось переписать пост: %s", exc)
             await message.answer(
@@ -427,7 +486,8 @@ async def _tweak_post(callback: CallbackQuery, message: Message, action: str,
         _writing.discard(key)
 
 
-async def _post_source(markup: InlineKeyboardMarkup | None, app: App) -> str:
+async def _post_source(markup: InlineKeyboardMarkup | None,
+                       app: App) -> tuple[str, NewsRecord | None]:
     """What the post in a message was written from (the news or the match result), found
     by the «🔄 Другой вариант» button; empty when unknown."""
     for row in markup.inline_keyboard if markup else ():
@@ -438,15 +498,15 @@ async def _post_source(markup: InlineKeyboardMarkup | None, app: App) -> str:
                 continue
             if data.action in ("repost", "repostcov"):
                 record = await app.db.get_news(data.item)
-                return news_source(record) if record else ""
+                return (news_source(record), record) if record else ("", None)
             if data.action == "rempost" and data.item != "0":
                 try:
                     found = await app.matches.find_match(data.item)
                 except Exception:
                     log.exception("Не удалось загрузить матч %s", data.item)
-                    return ""
-                return html_to_text(render_result(*found)) if found else ""
-    return ""
+                    return "", None
+                return (html_to_text(render_result(*found)) if found else ""), None
+    return "", None
 
 
 def _has_cover(markup: InlineKeyboardMarkup | None) -> bool:
@@ -518,6 +578,9 @@ def _first_url(message: Message) -> str | None:
     return None
 
 
+_FLAGS = {"results": "Итоги матчей", "digest": "Анонс дня", "lineups": "Составы"}
+
+
 async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAction,
                              app: App) -> None:
     message = callback.message
@@ -541,10 +604,10 @@ async def on_settings_action(callback: CallbackQuery, callback_data: SettingsAct
         if enabled:
             await app.collector.forget_sources(lang=value)
         label = f"{LANGUAGE_NAMES[value].capitalize()} источники"
-    elif kind == "flag" and value in ("results", "digest"):
+    elif kind == "flag" and value in _FLAGS:
         settings = await app.settings.update(lambda s: setattr(s, value, not getattr(s, value)))
         enabled = getattr(settings, value)
-        label = "Итоги матчей" if value == "results" else "Анонс дня"
+        label = _FLAGS[value]
     elif kind == "flag" and value == "featured_news":
         await callback.answer()
         settings = await app.toggle_featured_news()
@@ -573,6 +636,7 @@ def build_router() -> Router:
     # (handler, menu button, hidden slash-command alias)
     menu = (
         (show_today, Btn.TODAY, "today"),
+        (show_tables, Btn.TABLES, "tables"),
         (run_check, Btn.CHECK, "check"),
         (show_status, Btn.STATUS, "status"),
         (show_settings, Btn.SETTINGS, "settings"),
@@ -588,6 +652,7 @@ def build_router() -> Router:
 
     admin.callback_query.register(on_news_action, NewsAction.filter())
     admin.callback_query.register(on_settings_action, SettingsAction.filter())
+    admin.callback_query.register(on_table_action, TableAction.filter())
 
     router.include_router(admin)
     return router

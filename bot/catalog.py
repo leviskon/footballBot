@@ -355,6 +355,16 @@ CATEGORIES: tuple[Category, ...] = (
     EPL, LALIGA, BUNDESLIGA, SERIEA, LIGUE1, UCL, UEL, UECL, UNL, STARS,
 )
 CATEGORY_BY_KEY: dict[str, Category] = {c.key: c for c in (*CATEGORIES, OTHER)}
+
+# Matches of these teams (ESPN names) get a starting line-up card about an hour before kickoff.
+LINEUP_TEAMS: frozenset[str] = frozenset({
+    "Arsenal", "Chelsea", "Liverpool", "Manchester City", "Manchester United",
+    "Tottenham Hotspur", "Atlético Madrid", "Barcelona", "Real Madrid", "Bayern Munich",
+    "Bayer Leverkusen", "Borussia Dortmund", "AC Milan", "Internazionale", "Juventus", "Napoli",
+    "Paris Saint-Germain",
+    "Argentina", "Belgium", "Brazil", "England", "France", "Germany", "Italy", "Netherlands",
+    "Portugal", "Spain",
+})
 ALL_CATEGORY_KEYS: tuple[str, ...] = tuple(CATEGORY_BY_KEY)
 DEFAULT_CATEGORY_KEYS: frozenset[str] = frozenset(c.key for c in CATEGORIES)
 ENTITY_BY_NAME: dict[str, Entity] = {e.name: e for c in CATEGORIES for e in c.entities}

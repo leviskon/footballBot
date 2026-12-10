@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from datetime import timezone
 
 import pytest
 
@@ -116,8 +117,51 @@ def test_all_providers_failing_raises():
 def test_article_download_failure_uses_the_summary():
     provider = FakeProvider("A", answer="ПОСТ")
     asyncio.run(PostWriter(FakeHttp(broken=True), [provider]).news_post(RECORD))
-    assert provider.prompts == [news_prompt(RECORD, "")]
+    assert provider.prompts == [news_prompt(RECORD, "", thin=True)]
     assert "До 2031 года." in provider.prompts[0]
+    assert "скачать не удалось" in provider.prompts[0]
+
+
+def test_untranslated_quote_and_source_site_are_fixed():
+    from bot.writer import post_problems
+
+    spanish = ("😳 ЛАУДРУП СОМНЕВАЕТСЯ В КРИСТЕНСЕНЕ\n\n🗣 Микаэль Лаудруп высказался о травмах.\n\n"
+               "> «Lo triste es que sabes lo que te puede aportar cuando está en condiciones»\n"
+               "> — Michael Laudrup\n\n🗞 Об этом сообщает Sport со ссылкой на Viaplay.")
+    problems = post_problems(spanish, "Sport")
+    assert len(problems) == 3
+    assert problems[0].startswith("цитата не на русском")
+    assert "Michael Laudrup" in problems[1] and "«Sport»" in problems[2]
+
+    fixed = ("😳 ЛАУДРУП СОМНЕВАЕТСЯ В КРИСТЕНСЕНЕ\n\n🗣 Микаэль Лаудруп высказался о травмах.\n\n"
+             "> «Грустно, что ты знаешь, что он может дать, когда здоров»\n> — Микаэль Лаудруп"
+             "\n\n🗞 Об этом сообщает Viaplay.")
+    assert post_problems(fixed, "Sport") == []
+    assert post_problems("ЗАГОЛОВОК\n\nИгрок перешёл в «Реал Мадрид» из Manchester City.", "AS") == []
+
+    first = FakeProvider("A", answer=spanish)
+    writer = PostWriter(FakeHttp(html=""), [first])
+    answers = iter([spanish, fixed])
+
+    async def generate(system, prompt):
+        first.prompts.append(prompt)
+        return next(answers)
+
+    first.generate = generate
+    record = replace(RECORD, source="sportes")
+    post = asyncio.run(writer.news_post(record))
+    assert post.text == fixed and post.problems == ()
+    assert "Исправь" not in first.prompts[0] and "цитата не на русском" in first.prompts[1]
+
+
+def test_problems_that_stay_are_reported():
+    from bot.writer import FIX_ATTEMPTS
+
+    bad = "ЗАГОЛОВОК\n\n> «It is a very sad situation for everyone»\n> — Пеп Гвардиола"
+    provider = FakeProvider("A", answer=bad)
+    post = asyncio.run(PostWriter(FakeHttp(html=""), [provider]).news_post(RECORD))
+    assert len(provider.prompts) == 1 + FIX_ATTEMPTS
+    assert post.problems and post.problems[0].startswith("цитата не на русском")
 
 
 def test_romano_post_uses_the_collected_text_without_fetching_telegram_again():
@@ -310,3 +354,20 @@ def test_hot_line_plural():
     assert hot_line(21).endswith("пишут 21 источник")
     assert render_news(RECORD, timezone.utc, hot=4).startswith("🔥 <b>Горячее</b> · пишут 4")
     assert "Горячее" not in render_news(RECORD, timezone.utc)
+
+
+def test_insider_deal_news_is_urgent():
+    from bot.render import render_news, urgent_line
+
+    romano = replace(RECORD, source="romano", title="🚨 Here we go! Rodrygo to Arsenal, done.")
+    assert urgent_line(romano) == "🚨 <b>Срочно</b> · инсайд: Фабрицио Романо · Here we go!"
+    assert render_news(romano, timezone.utc).startswith("🚨 <b>Срочно</b>")
+    ornstein = replace(RECORD, source="ornstein",
+                       title="Declan Rice agrees new five-year Arsenal contract")
+    assert urgent_line(ornstein) == "🚨 <b>Срочно</b> · инсайд: Дэвид Орнштейн"
+    soon = replace(RECORD, source="romano", title="Here we go soon for Rodrygo")
+    quote = replace(RECORD, source="romano", title="🚨 Mikel Arteta: “Many goals are unusual”")
+    signing = replace(RECORD, source="romano",
+                      title="🔴😁 Tchouaméni: “Signing for Liverpool? It was a LONG time ago”")
+    assert urgent_line(soon) == urgent_line(quote) == urgent_line(signing) == ""
+    assert urgent_line(replace(RECORD, title="Here we go! Official")) == ""  # not an insider

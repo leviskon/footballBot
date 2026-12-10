@@ -21,6 +21,7 @@ from typing import Any, Protocol
 from urllib.parse import urljoin
 
 from .net import FetchError, HttpClient
+from .render import parse_post
 from .sources import SOURCE_BY_KEY, is_telegram_source
 from .storage import NewsRecord
 from .textutil import clean_whitespace, is_http_url, truncate
@@ -36,6 +37,9 @@ ARTICLE_TIMEOUT_SEC = 15
 COOLDOWN_SEC = 5 * 60
 QUOTA_COOLDOWN_SEC = 30 * 60
 ARTICLE_LIMIT = 6000
+# Less article text than this: the post is written from the headline and teaser only.
+THIN_ARTICLE = 300
+FIX_ATTEMPTS = 2
 MIN_PARAGRAPH = 40
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -67,10 +71,10 @@ STYLE = """Ты — редактор русскоязычного футболь
 - Лид начинается с эмодзи и сразу бьёт главным фактом. Живые глаголы и конкретика вместо канцелярита.
 - Можно закончить пост короткой хлёсткой фразой, которая оставляет интригу (например: «Решение — за «Реалом».», «Осталось дождаться подписи.»), если она прямо следует из фактов. Не в каждом посте и без риторических вопросов вроде «Что думаете?».
 
-Цитата — если в тексте есть прямая речь, обязательно оставь самую сильную фразу (1–2 предложения). Только дословно из текста (для иностранных источников — точный перевод), не выдумывай, не пересказывай и не меняй слова. Если опускаешь часть фразы или соединяешь фразы из разных мест, ставь на месте пропуска «…». Формат — две строки:
+Цитата — если в тексте есть прямая речь, обязательно оставь самую сильную фразу (1–2 предложения). Цитата всегда на русском: прямую речь на английском, испанском или любом другом языке точно переведи, оригинал в пост не вставляй. Только из текста, не выдумывай, не пересказывай и не меняй смысл. Если опускаешь часть фразы или соединяешь фразы из разных мест, ставь на месте пропуска «…». Формат — две строки:
 > «Текст цитаты»
 > — Имя Фамилия
-Нет прямой речи — блока цитаты нет.
+Имя автора цитаты — тоже по-русски (не «Michael Laudrup», а «Микаэль Лаудруп»). Нет прямой речи — блока цитаты нет.
 
 Правила:
 - Блоки разделяй пустой строкой. Абзацы с контекстом начинаются с тематического эмодзи: 🩺 здоровье, 🤕 травма, 💰 деньги, 📝 контракт, 📊 цифры и статистика, 📅 сроки, 🗣 заявления, 🏆 трофеи, 🔄 трансфер, ⚽️ игра.
@@ -120,6 +124,14 @@ SHARPER_TASK = """Перепиши этот пост острее и интри�
 - Заголовок понятен без пояснений: без вычурных метафор и игры слов, которые надо разгадывать. Не преувеличивай: «кровавый», «жестокий», «провал», «сенсация», «кризис» — только если так сказано в посте или исходных данных.
 - Факты, цифры, имена, первоисточник и цитату не меняй."""
 
+THIN_NOTE = """Внимание: текст статьи скачать не удалось, у тебя только заголовок и анонс. Пиши строго по ним:
+- только факты, прямо названные в заголовке и анонсе. Ничего не достраивай и не уточняй: ни номера тура, ни стадии турнира («заключительный», «решающий»), ни счёта, ни дат, ни последствий, ни контекста, который кажется общеизвестным;
+- если фактов мало, пост короткий: заголовок и 1–2 предложения. Это нормально;
+- цитата — только если прямая речь есть в заголовке или анонсе."""
+
+FIX_TASK = """В этом посте есть ошибки, исправь их:
+{problems}
+Остальное оставь как есть: те же факты, тот же формат (первая строка — заголовок, блоки через пустую строку, цитата строками с «>»). Ответ — только исправленный пост."""
 
 NAMES_SYSTEM = """Ты переводишь имена футболистов на русский язык так, как их пишут русские спортивные СМИ (Sports.ru, «Чемпионат», «Спорт-Экспресс»)."""
 
@@ -130,10 +142,11 @@ NAMES_TASK = """Для каждого имени из списка дай фам
 """
 
 
-def news_prompt(record: NewsRecord, article: str) -> str:
+def news_prompt(record: NewsRecord, article: str, *, thin: bool = False) -> str:
     source = SOURCE_BY_KEY.get(record.source)
     parts = [
         "Сделай пост по этой новости.",
+        *([THIN_NOTE] if thin else []),
         f"Источник: {source.name if source else record.source}",
         f"Заголовок: {record.title}",
     ]
@@ -147,6 +160,53 @@ def news_prompt(record: NewsRecord, article: str) -> str:
 
 def match_prompt(result_text: str) -> str:
     return f"{MATCH_TASK}\n\nДанные матча:\n{result_text}"
+
+
+def fix_prompt(post: str, problems: Sequence[str], source: str = "") -> str:
+    prompt = FIX_TASK.format(problems="\n".join(f"- {p}" for p in problems))
+    prompt += f"\n\nПост:\n{post}"
+    if source:
+        prompt += f"\n\nИсходные данные:\n{source}"
+    return prompt
+
+
+_CYRILLIC_RE = re.compile(r"[а-яё]", re.IGNORECASE)
+_LATIN_RE = re.compile(r"[a-zà-ÿ]", re.IGNORECASE)
+_REPORTS_RE = r"(?:сообща\w*|пиш\w*|данным|информации|переда\w*|ссылкой на)"
+
+
+def is_foreign(text: str, *, minimum: int = 12) -> bool:
+    """Mostly Latin letters: a sentence or a name left untranslated."""
+    latin = len(_LATIN_RE.findall(text))
+    return latin >= minimum and latin > len(_CYRILLIC_RE.findall(text))
+
+
+def post_problems(post: str, source_name: str = "") -> list[str]:
+    """What the model got wrong despite the rules (checked in code, then fixed by the model):
+    a quote or a paragraph not in Russian, the source site named as the source."""
+    headline, blocks = parse_post(post)
+    problems: list[str] = []
+    if is_foreign(headline):
+        problems.append("заголовок не на русском — переведи его")
+    for block in blocks:
+        if block.quote:
+            if is_foreign(block.text):
+                problems.append(f"цитата не на русском: «{truncate(block.text, 80)}» — "
+                                "точно переведи её на русский, оригинал не оставляй")
+            if is_foreign(block.credit, minimum=5):
+                problems.append(f"автор цитаты «{block.credit}» написан латиницей — "
+                                "напиши имя по-русски")
+        elif is_foreign(block.text):
+            problems.append(f"абзац не на русском: «{truncate(block.text, 80)}» — переведи его")
+    if source_name:
+        name = re.escape(source_name)
+        mention = re.compile(rf"^🗞.*(?<!\w){name}(?!\w)|{_REPORTS_RE}\s+(?:\w+\s+)?«?{name}(?!\w)",
+                             re.MULTILINE)
+        if mention.search(post):
+            problems.append(f"упомянут сайт «{source_name}», откуда взята новость, — убери его. "
+                            "Если он ссылается на первоисточник (другое СМИ, инсайдера, клуб), "
+                            "оставь только первоисточник")
+    return problems
 
 
 def tweak_prompt(post: str, *, shorter: bool, source: str = "") -> str:
@@ -378,6 +438,8 @@ def clean_post(text: str) -> str:
 class Post:
     text: str
     images: tuple[str, ...] = ()  # pictures to try, best first (the article's, the feed's)
+    thin: bool = False  # written from the headline and the teaser only (no article text)
+    problems: tuple[str, ...] = ()  # what is still wrong after the fixes (see post_problems)
 
 
 def parse_json_object(text: str) -> dict[str, Any]:
@@ -475,18 +537,45 @@ class PostWriter:
 
     async def news_post(self, record: NewsRecord) -> Post:
         if is_telegram_source(record.source):
-            article, image = "", None
+            article, image, thin = "", None, False  # the summary is the whole post
         else:
             article, image = await self._article(record.url)
+            thin = len(article) < THIN_ARTICLE
+            if thin:
+                log.info("Статья %s не скачалась — пишу строго по заголовку и анонсу", record.url)
         images = tuple(dict.fromkeys(url for url in (image, record.image) if url))
-        return Post(await self._generate(news_prompt(record, article)), images)
+        text = await self._generate(news_prompt(record, article, thin=thin))
+        text, problems = await self._checked(text, record)
+        return Post(text, images, thin=thin, problems=tuple(problems))
+
+    async def _checked(self, text: str, record: NewsRecord | None) -> tuple[str, list[str]]:
+        """Fix what the model broke despite the rules (see :func:`post_problems`). Returns
+        the post and the problems that remain."""
+        source = SOURCE_BY_KEY.get(record.source) if record else None
+        name = source.name if source and not source.telegram else ""
+        context = news_source(record) if record else ""
+        problems = post_problems(text, name)
+        for _ in range(FIX_ATTEMPTS):
+            if not problems:
+                break
+            log.info("Исправляю пост: %s", "; ".join(problems))
+            try:
+                fixed = await self._generate(fix_prompt(text, problems, context))
+            except LLMError as exc:
+                log.warning("Не удалось исправить пост: %s", exc)
+                break
+            text, problems = fixed, post_problems(fixed, name)
+        return text, problems
 
     async def match_post(self, result_text: str) -> str:
         return await self._generate(match_prompt(result_text))
 
-    async def tweak_post(self, post: str, *, shorter: bool, source: str = "") -> str:
+    async def tweak_post(self, post: str, *, shorter: bool, source: str = "",
+                         record: NewsRecord | None = None) -> str:
         """The same post, shorter («✂️ Короче») or with a sharper pitch («🔥 Острее»)."""
-        return await self._generate(tweak_prompt(post, shorter=shorter, source=source))
+        text = await self._generate(tweak_prompt(post, shorter=shorter, source=source))
+        text, _ = await self._checked(text, record)
+        return text
 
     async def russian_surnames(self, names: Sequence[str]) -> dict[str, str]:
         """Russian surnames for player names as ESPN writes them (only the ones the model

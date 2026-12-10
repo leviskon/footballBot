@@ -9,8 +9,8 @@ from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time as dtime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
-from .catalog import CATEGORIES, Category
-from .espn import EspnClient, Match
+from .catalog import CATEGORIES, LINEUP_TEAMS, Category
+from .espn import EspnClient, Lineup, Match
 from .net import FetchError
 from .settings import BotSettings, SettingsStore
 from .storage import MatchStatus, Storage
@@ -26,8 +26,18 @@ ESPN_CALENDAR_TZ = ZoneInfo("America/New_York")
 _SEEDED_LEAGUES_KEY = "seeded_leagues"
 _DIGEST_KEY = "digest_sent_on"
 
+# Line-ups are looked for from this long before kickoff until a little after it.
+LINEUP_LEAD_SEC = 75 * 60
+LINEUP_LATE_SEC = 15 * 60
+LINEUP_CHECK_SEC = 3 * 60
+
 DaySendFn = Callable[[date, list[tuple[Category, list[Match]]]], Awaitable[bool]]
+LineupSendFn = Callable[[Match, Category, tuple[Lineup, Lineup]], Awaitable[bool]]
 ResultSendFn = Callable[[Match, Category], Awaitable[bool]]
+
+
+def is_top_match(match: Match) -> bool:
+    return match.home.name in LINEUP_TEAMS or match.away.name in LINEUP_TEAMS
 
 
 def tracked_leagues(settings: BotSettings) -> list[Category]:
@@ -45,6 +55,7 @@ class MatchService:
         self._digest_time = digest_time
         self._next_poll: dict[str, float] = {}
         self._cache: dict[tuple[str, date], tuple[float, list[Match]]] = {}
+        self._next_lineups = 0.0
         self.errors: dict[str, str] = {}
 
     async def reset_seeding(self) -> None:
@@ -146,6 +157,53 @@ class MatchService:
             return None
         match = next((m for m in matches if m.id == event_id), None)
         return (match, league) if match else None
+
+    # ------------------------------------------------------------------ lineups
+
+    async def poll_lineups(self, send: LineupSendFn, *, force: bool = False) -> int:
+        """Line-up cards of top matches (see ``LINEUP_TEAMS``) once ESPN has both elevens,
+        usually about an hour before kickoff. Returns how many were sent."""
+        settings = await self._settings.get()
+        now = time.time()
+        if not settings.lineups or settings.paused or (not force and now < self._next_lineups):
+            return 0
+        self._next_lineups = now + LINEUP_CHECK_SEC
+        moments = (datetime.fromtimestamp(now, timezone.utc),
+                   datetime.fromtimestamp(now + LINEUP_LEAD_SEC, timezone.utc))
+        days = sorted({d for m in moments for d in (m.date(), m.astimezone(ESPN_CALENDAR_TZ).date())})
+        sent = 0
+        for league in tracked_leagues(settings):
+            code = league.espn_code or ""
+            found: dict[str, Match] = {}
+            for day in days:
+                try:
+                    found.update((m.id, m) for m in await self._cached_matches(code, day))
+                except FetchError as exc:
+                    log.info("Нет расписания %s на %s для составов: %s", league.name, day, exc)
+            due = [m for m in found.values()
+                   if now - LINEUP_LATE_SEC <= m.kickoff.timestamp() <= now + LINEUP_LEAD_SEC
+                   and not m.is_final and not m.is_cancelled and is_top_match(m)]
+            if not due:
+                continue
+            known = await self._db.known_matches(f"lineup:{m.id}" for m in due)
+            for match in due:
+                if f"lineup:{match.id}" in known:
+                    continue
+                try:
+                    lineups = await self._espn.lineups(code, match.id)
+                except FetchError as exc:
+                    log.info("Составы %s пока недоступны: %s", match.id, exc)
+                    continue
+                if lineups is None:
+                    continue  # not announced yet: the next check will look again
+                if (await self._settings.get()).paused:
+                    return sent
+                delivered = await send(match, league, lineups)
+                await self._db.add_match(
+                    f"lineup:{match.id}", league.key, int(match.kickoff.timestamp()),
+                    MatchStatus.LINEUP if delivered else MatchStatus.FAILED, int(time.time()))
+                sent += int(delivered)
+        return sent
 
     # ----------------------------------------------------------------- overview
 

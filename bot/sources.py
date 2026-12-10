@@ -24,6 +24,7 @@ class Source:
     featured: bool = False
     format: Literal["rss", "telegram", "espn", "news_sitemap"] = "rss"
     seed_version: int = 1
+    insider: bool = False  # a transfer insider: deal news is marked «🚨 Срочно»
 
     @property
     def telegram(self) -> bool:
@@ -45,9 +46,9 @@ SOURCES: tuple[Source, ...] = (
     Source("skysports", "Sky Sports", "https://www.skysports.com/rss/11095", "en",
            featured=True, seed_version=2),
     Source("ornstein", "Дэвид Орнштейн", "https://www.nytimes.com/athletic/rss/author/david-ornstein/",
-           "en", featured=True),
+           "en", featured=True, insider=True),
     Source("romano", "Фабрицио Романо", "https://t.me/s/FabrizioRomanoTG", "en",
-           featured=True, format="telegram"),
+           featured=True, format="telegram", insider=True),
     Source("athletic", "The Athletic", "https://www.nytimes.com/athletic/rss/football/", "en",
            featured=True),
     Source("espn_news", "ESPN FC", "https://site.web.api.espn.com/apis/site/v2/sports/soccer/eng.1/news",
@@ -94,9 +95,9 @@ SOURCES: tuple[Source, ...] = (
     Source("skysportit", "Sky Sport Italia", "https://sport.sky.it/rss/sport_calcio.xml", "it",
            enabled=False),
     Source("dimarzio", "Джанлука Ди Марцио", "https://www.gianlucadimarzio.com/rss", "it",
-           enabled=False, featured=True),
+           enabled=False, featured=True, insider=True),
     Source("pedulla", "Альфредо Педулла", "https://www.alfredopedulla.com/feed/", "it",
-           enabled=False),
+           enabled=False, insider=True),
     Source("kicker", "Kicker", "https://newsfeed.kicker.de/news/fussball", "de",
            enabled=False, featured=True),
     Source("bild", "Bild", "https://www.bild.de/feed/bundesliga.xml", "de",
