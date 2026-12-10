@@ -12,7 +12,7 @@ import aiosqlite
 
 from .sources import SOURCES
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS news (
@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS matches (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_matches_created ON matches(created_at);
+
+-- News messages in the recipients' chats: edited when more outlets pick the story up.
+CREATE TABLE IF NOT EXISTS news_messages (
+    chat_id    INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    news_id    TEXT NOT NULL,
+    sources    INTEGER NOT NULL DEFAULT 1,
+    taken      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_news_messages_news ON news_messages(news_id);
 
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
@@ -131,6 +142,17 @@ class NewsRecord:
             sent_at=row["sent_at"],
             image=row["image"] or "",
         )
+
+
+@dataclass(frozen=True, slots=True)
+class NewsMessage:
+    """A news item as delivered to one chat."""
+
+    chat_id: int
+    message_id: int
+    news_id: str
+    sources: int  # outlets the message says the story came from
+    taken: bool  # «✅ Взял» was tapped
 
 
 _NEWS_COLUMNS = (
@@ -304,6 +326,48 @@ class Storage:
         rows = await self._db.execute_fetchall(sql, params)
         return int(rows[0]["n"])
 
+    async def story_links(self, since: int) -> list[tuple[str, str, str | None]]:
+        """``(id, source, dup_of)`` of relevant stories since ``since``: who repeated whom."""
+        rows = await self._db.execute_fetchall(
+            "SELECT id, source, dup_of FROM news WHERE relevant = 1 AND published_at >= ?",
+            (since,))
+        return [(row["id"], row["source"], row["dup_of"]) for row in rows]
+
+    # -------------------------------------------------------------- news messages
+
+    async def add_news_message(self, chat_id: int, message_id: int, news_id: str,
+                               sources: int) -> None:
+        await self._write(
+            "INSERT OR REPLACE INTO news_messages(chat_id, message_id, news_id, sources) "
+            "VALUES(?, ?, ?, ?)", (chat_id, message_id, news_id, sources))
+
+    async def news_messages(self, news_ids: Iterable[str]) -> list[NewsMessage]:
+        unique = list(dict.fromkeys(news_ids))
+        found: list[NewsMessage] = []
+        for chunk in _chunks(unique):
+            marks = ",".join("?" * len(chunk))
+            rows = await self._db.execute_fetchall(
+                "SELECT chat_id, message_id, news_id, sources, taken FROM news_messages "
+                f"WHERE news_id IN ({marks})", tuple(chunk))
+            found += [NewsMessage(row["chat_id"], row["message_id"], row["news_id"],
+                                  row["sources"], bool(row["taken"])) for row in rows]
+        return found
+
+    async def update_news_message(self, chat_id: int, message_id: int, *,
+                                  sources: int | None = None, taken: bool | None = None) -> None:
+        if sources is not None:
+            await self._write("UPDATE news_messages SET sources = ? "
+                              "WHERE chat_id = ? AND message_id = ?",
+                              (sources, chat_id, message_id))
+        if taken is not None:
+            await self._write("UPDATE news_messages SET taken = ? "
+                              "WHERE chat_id = ? AND message_id = ?",
+                              (int(taken), chat_id, message_id))
+
+    async def forget_news_message(self, chat_id: int, message_id: int) -> None:
+        await self._write("DELETE FROM news_messages WHERE chat_id = ? AND message_id = ?",
+                          (chat_id, message_id))
+
     # -------------------------------------------------------------------- matches
 
     async def known_matches(self, event_ids: Iterable[str]) -> set[str]:
@@ -350,5 +414,6 @@ class Storage:
 
     async def prune(self, news_before: int, matches_before: int) -> tuple[int, int]:
         news = await self._write("DELETE FROM news WHERE fetched_at < ?", (news_before,))
+        await self._write("DELETE FROM news_messages WHERE news_id NOT IN (SELECT id FROM news)")
         matches = await self._write("DELETE FROM matches WHERE created_at < ?", (matches_before,))
         return news, matches

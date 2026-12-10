@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
 from html import escape
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +17,7 @@ from bot.config import MOSCOW_TZ
 from bot.espn import Match, TeamScore
 from bot.matches import MatchService
 from bot.net import FeedResponse, FetchError
-from bot.news import FeedError, MAX_DELIVERY_ATTEMPTS, NewsCollector, parse_feed
+from bot.news import FeedError, MAX_DELIVERY_ATTEMPTS, NewsCollector, parse_feed, story_groups
 from bot.settings import BotSettings, SettingsStore
 from bot.sources import SOURCE_BY_KEY, Source
 from bot.storage import NewsRecord, NewsStatus, Storage
@@ -501,7 +502,7 @@ def test_latest_button_never_repeats_news(tmp_path):
 
         async def send(self, chat_id, text, *, keyboard=None, preview_url=None):
             self.sent.append(preview_url)
-            return True
+            return SimpleNamespace(chat=SimpleNamespace(id=chat_id), message_id=len(self.sent))
 
         async def broadcast(self, text, *, keyboard=None, preview_url=None):
             self.sent.append(preview_url)
@@ -684,5 +685,71 @@ def test_finished_match_comes_as_a_ready_post(tmp_path):
         _, caption, keyboard = notifier.photos[-1]
         assert caption.startswith("🏁 <b>АПЛ</b> · финальный счёт")
         assert NewsAction.unpack(keyboard.inline_keyboard[0][0].callback_data).action == "mpost"
+
+    run(scenario())
+
+
+def test_story_groups_join_copies_transitively():
+    groups = story_groups([("a", "s1", None), ("b", "s2", "a"), ("c", "s3", "b"),
+                           ("d", "s2", "a"), ("e", "s1", None)])
+    assert groups["c"] is groups["a"]
+    assert groups["a"].ids == {"a", "b", "c", "d"} and groups["a"].sources == {"s1", "s2", "s3"}
+    assert groups["e"].sources == {"s1"}
+
+
+def test_a_story_becomes_hot_when_other_outlets_repeat_it(tmp_path):
+    from datetime import time as dtime
+    from pathlib import Path
+
+    from bot.app import App
+    from bot.config import Config
+
+    class FakeNotifier:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, object]] = []
+            self.edits: list[tuple[int, int, str, object]] = []
+
+        async def broadcast_messages(self, text, *, keyboard=None, preview_url=None):
+            self.sent.append((text, keyboard))
+            return [SimpleNamespace(chat=SimpleNamespace(id=1), message_id=len(self.sent))]
+
+        async def edit_text(self, chat_id, message_id, text, *, keyboard=None, preview_url=None):
+            self.edits.append((chat_id, message_id, text, keyboard))
+            return True
+
+    async def scenario():
+        db = await Storage.open(tmp_path / "hot.sqlite3")
+        config = Config(bot_token="", admin_ids=frozenset({1}), tz=timezone.utc, tz_name="UTC",
+                        db_path=Path(tmp_path), log_dir=Path(tmp_path), log_level="INFO",
+                        news_interval=60, matches_interval=60, max_news_age_hours=3,
+                        digest_time=dtime(9), request_timeout=5, hot_sources=2)
+        try:
+            app = App(config, bot=None, db=db, http=FakeHttp())
+            app.notifier = notifier = FakeNotifier()
+            http = FakeHttp()
+            app.collector = await make_collector(db, http)
+            await app.news_cycle()  # both feeds are empty: they are remembered as seen
+
+            now = time.time()
+            http.feeds[RU.url] = rss(
+                ("«Реал» продлил контракт с Винисиусом до 2030 года", "https://ru.example/v", now - 60))
+            await app.news_cycle()
+            [(text, _)] = notifier.sent
+            assert "Горячее" not in text
+            await db.update_news_message(1, 1, taken=True)
+
+            http.feeds[RU2.url] = rss(
+                ("«Реал» и Винисиус продлили контракт до 2030 года", "https://ru2.example/v", now - 30))
+            await app.news_cycle()
+            assert len(notifier.sent) == 1  # the copy itself is not sent
+            [(chat_id, message_id, text, keyboard)] = notifier.edits
+            assert (chat_id, message_id) == (1, 1)
+            assert text.startswith("🔥 <b>Горячее</b> · пишут 2 источника\n")
+            assert keyboard.inline_keyboard[-1][0].text == "✅ Взято"
+
+            await app.news_cycle()  # nothing new: the message is not edited again
+            assert len(notifier.edits) == 1
+        finally:
+            await db.close()
 
     run(scenario())

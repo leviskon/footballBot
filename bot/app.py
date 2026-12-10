@@ -15,7 +15,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramUnauthorizedError
-from aiogram.types import BotCommand, InlineKeyboardMarkup, User
+from aiogram.types import BotCommand, InlineKeyboardMarkup, Message, User
 
 from .access import Access
 from .cardmaker import CardMaker
@@ -27,7 +27,7 @@ from .config import MOSCOW_TZ, Config
 from .espn import EspnClient, Match
 from .matches import MatchService
 from .net import HttpClient
-from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector
+from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector, StoryGroup
 from .newscover import NewsCoverMaker
 from .notifier import DeliveryError, Notifier
 from .render import (
@@ -35,7 +35,7 @@ from .render import (
 )
 from .keyboards import match_keyboard, news_keyboard, post_keyboard, publish_keyboard
 from .settings import BotSettings, SettingsStore
-from .storage import NewsRecord, Storage
+from .storage import NewsRecord, NewsStatus, Storage
 from .textutil import html_to_text
 from .writer import GeminiProvider, GroqProvider, LLMError, PostWriter, Provider
 
@@ -88,12 +88,58 @@ class App:
 
     # -------------------------------------------------------------------- sending
 
+    def _hot(self, group: StoryGroup | None) -> int:
+        """How many outlets to show in «🔥 Горячее» (0 — the story is not hot)."""
+        outlets = len(group.sources) if group else 1
+        threshold = self.config.hot_sources
+        return outlets if threshold and outlets >= threshold else 0
+
     async def _send_record(self, record: NewsRecord) -> bool:
-        return await self.notifier.broadcast(
-            render_news(record, self.config.tz),
+        group = (await self.collector.story_groups()).get(record.id)
+        messages = await self.notifier.broadcast_messages(
+            render_news(record, self.config.tz, hot=self._hot(group)),
             keyboard=self.news_keyboard(record.id, record.url),
             preview_url=record.url,
         )
+        await self._remember(messages, record, group)
+        return bool(messages)
+
+    async def _remember(self, messages: list[Message], record: NewsRecord,
+                        group: StoryGroup | None) -> None:
+        outlets = len(group.sources) if group else 1
+        for message in messages:
+            await self.db.add_news_message(message.chat.id, message.message_id, record.id,
+                                           outlets)
+
+    async def mark_hot_stories(self, records: list[NewsRecord]) -> int:
+        """When other outlets repeat a story that was already sent and it becomes hot, its
+        message gets «🔥 Горячее» on top (and a fresh count later). Returns edited messages."""
+        if not self.config.hot_sources:
+            return 0
+        repeats = [r.id for r in records if r.status == NewsStatus.DUPLICATE]
+        if not repeats:
+            return 0
+        groups = await self.collector.story_groups()
+        hot = {group for news_id in repeats
+               if (group := groups.get(news_id)) and self._hot(group)}
+        edited = 0
+        for group in hot:
+            for sent in await self.db.news_messages(group.ids):
+                if sent.sources >= len(group.sources):
+                    continue
+                await self.db.update_news_message(sent.chat_id, sent.message_id,
+                                                  sources=len(group.sources))
+                record = await self.db.get_news(sent.news_id)
+                if record is None:
+                    continue
+                edited += await self.notifier.edit_text(
+                    sent.chat_id, sent.message_id,
+                    render_news(record, self.config.tz, hot=self._hot(group)),
+                    keyboard=self.news_keyboard(record.id, record.url, taken=sent.taken),
+                    preview_url=record.url)
+        if edited:
+            log.info("Отмечено «🔥 Горячее»: %d", edited)
+        return edited
 
     def news_keyboard(self, item_id: str, url: str, *,
                       taken: bool = False) -> InlineKeyboardMarkup:
@@ -170,13 +216,16 @@ class App:
             records = await self.db.latest_news(
                 count, settings.categories, since=int(time.time()) - LATEST_WINDOW_SEC,
                 excluded_sources=self.collector.inactive_sources(settings))
+            groups = await self.collector.story_groups() if records else {}
             sent = 0
             for record in reversed(records):  # oldest first, so the newest ends up at the bottom
+                group = groups.get(record.id)
                 delivered = await self.notifier.send(
-                    chat_id, render_news(record, self.config.tz),
+                    chat_id, render_news(record, self.config.tz, hot=self._hot(group)),
                     keyboard=self.news_keyboard(record.id, record.url), preview_url=record.url)
                 if delivered:
                     await self.db.mark_news_sent(record.id, int(time.time()))
+                    await self._remember([delivered], record, group)
                     sent += 1
                 else:
                     await self.db.register_news_failure(record.id, MAX_DELIVERY_ATTEMPTS)
@@ -195,6 +244,10 @@ class App:
                     self._send_record, is_paused=self._is_paused)
             except DeliveryError as exc:
                 log.warning("Telegram недоступен (%s) — доставлю позже", exc)
+            try:
+                await self.mark_hot_stories(report.records)
+            except Exception:
+                log.exception("Не удалось отметить горячие новости")
             log.info(
                 "Новости: источников %d/%d, новых %d → в очередь %d, дублей %d, "
                 "не по теме %d, запомнено %d, отправлено %d (%.1f с)",

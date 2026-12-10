@@ -8,7 +8,7 @@ from bot.cardmaker import DayPost
 from bot.catalog import EPL, UCL
 from bot.config import MOSCOW_TZ
 from bot.espn import Match, TeamScore
-from bot.handlers import _publish, _write_post, show_today
+from bot.handlers import _publish, _tweak_post, _write_post, show_today
 from bot.keyboards import NewsAction
 from bot.photos import Picture
 from bot.storage import NewsRecord, NewsStatus
@@ -27,6 +27,14 @@ class FakeMessage:
         self.replies: list[FakeMessage] = []
         self.deleted = False
         self.markup = None
+
+    @property
+    def html_text(self):
+        return self.caption if self.caption is not None else self.text
+
+    @property
+    def reply_markup(self):
+        return self.markup
 
     async def reply(self, text, **kwargs):
         message = FakeMessage(text, reply_to=self)
@@ -133,6 +141,15 @@ RECORD = NewsRecord(id="n1", source="sportsru", lang="ru", url="https://ru.examp
 def make_app(*, fail=False, photo=b"\xff\xd8jpeg", channel=None):
     class Writer:
         calls = 0
+        tweaks: list = []
+        sources: list = []
+
+        async def tweak_post(self, post, *, shorter, source=""):
+            self.tweaks.append((post, shorter))
+            self.sources.append(source)
+            if fail:
+                raise LLMError("HTTP 429")
+            return "✂️ НОВЫЙ ЗАГОЛОВОК\n\nКороче." if shorter else "🔥 ОСТРЕЕ\n\nОстро."
 
         async def news_post(self, record):
             Writer.calls += 1
@@ -183,6 +200,39 @@ def test_news_post_is_sent_as_a_photo_and_rewritten_in_place():
     assert post.caption.endswith("📷 Фото: news.example\n\u2800")
     assert app.news_covers.calls == [(RECORD, "🚨 ВАРИАНТ 1", b"\xff\xd8jpeg")]
     assert app.photos.calls == [(RECORD, (RECORD.image,))]
+
+
+def test_tweak_rewrites_the_post_in_place():
+    app = make_app()
+    news = FakeMessage("новость")
+    asyncio.run(_write_post(FakeCallback(), news, NewsAction(action="post", item="n1"), app))
+    post = news.replies[1]
+    markup = post.markup
+    tweak_row = [NewsAction.unpack(b.callback_data).action for b in markup.inline_keyboard[1]]
+    assert tweak_row == ["cut", "spice"]
+
+    asyncio.run(_tweak_post(FakeCallback(), post, "cut", app))
+    assert app.writer.tweaks[-1] == ("🚨 ВАРИАНТ 1\n\nТекст 1.", True)
+    # The headline is drawn on the cover, so it stays; the credit and buttons stay too.
+    assert post.caption.startswith("<b>🚨 ВАРИАНТ 1</b>\n\nКороче.")
+    assert post.caption.endswith("⚽️ FUTERA\n📷 Фото: news.example\n\u2800")
+    assert post.markup is markup
+    assert app.writer.sources[-1] == "Заголовок: «Реал» продлил контракт"
+
+    text_post = FakeMessage("<b>⚽️ ЗАГОЛОВОК</b>\n\nТекст с <b>фактом</b>.\n\n"
+                            "<blockquote>«Цитата»\n— Автор</blockquote>\n\n⚽️ FUTERA\n\u2800")
+    asyncio.run(_tweak_post(FakeCallback(), text_post, "spice", app))
+    assert app.writer.tweaks[-1] == (
+        "⚽️ ЗАГОЛОВОК\n\nТекст с **фактом**.\n\n> «Цитата»\n> — Автор", False)
+    assert text_post.text == "<b>🔥 ОСТРЕЕ</b>\n\nОстро.\n\n⚽️ FUTERA\n\u2800"
+
+
+def test_tweak_failure_keeps_the_post():
+    app = make_app(fail=True)
+    post = FakeMessage("<b>⚽️ ЗАГОЛОВОК</b>\n\nТекст.\n\n⚽️ FUTERA\n\u2800")
+    asyncio.run(_tweak_post(FakeCallback(), post, "cut", app))
+    assert post.text.startswith("<b>⚽️ ЗАГОЛОВОК</b>")
+    assert post.replies[0].text.startswith("⚠️ Нейросети сейчас перегружены")
 
 
 def test_without_a_photo_the_post_is_text():

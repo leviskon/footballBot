@@ -26,11 +26,11 @@ from .keyboards import (
     published_keyboard, settings_keyboard,
 )
 from .notifier import DeliveryError
-from .render import fit_post, parse_post, render_post, render_result
+from .render import fit_post, parse_post, post_from_html, render_post, render_result
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
-from .writer import LLMError, Post
+from .writer import LLMError, Post, news_source
 
 if TYPE_CHECKING:
     from .app import App
@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 LATEST_DEFAULT = 5
 LATEST_MAX = 20
 POST_ACTIONS = frozenset({"post", "mpost", "repost", "repostcov", "rempost"})
+# «✂️ Короче» / «🔥 Острее» under a written post: the same post, rewritten.
+TWEAKS = {"cut": "✂️ Сокращаю…", "spice": "🔥 Делаю острее…"}
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 # Messages a post is being written for right now (a second tap must not start another one).
@@ -221,8 +223,10 @@ async def on_news_action(callback: CallbackQuery, callback_data: NewsAction, app
         url = record.url if record else _first_url(message)
         await _edit_markup(message, app.news_keyboard(callback_data.item, url, taken=True)
                            if url else None)
+        await app.db.update_news_message(message.chat.id, message.message_id, taken=True)
         await callback.answer("Отмечено ✅")
     elif callback_data.action == "del":
+        await app.db.forget_news_message(message.chat.id, message.message_id)
         try:
             await message.delete()
             await callback.answer("Удалено")
@@ -232,6 +236,8 @@ async def on_news_action(callback: CallbackQuery, callback_data: NewsAction, app
                                   "Кнопки убрал — удали вручную.", show_alert=True)
     elif callback_data.action in POST_ACTIONS:
         await _write_post(callback, message, callback_data, app)
+    elif callback_data.action in TWEAKS:
+        await _tweak_post(callback, message, callback_data.action, app)
     elif callback_data.action == "pub":
         await _publish(callback, message, app)
     else:
@@ -295,7 +301,7 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
     cover = record is not None and (not regenerate or action == "repostcov")
     keyboard = post_keyboard(news_id=news_id, match_id=match_id, cover=cover,
                              publish=app.channel is not None)
-    retry = post_keyboard(news_id=news_id, match_id=match_id, cover=cover)
+    retry = post_keyboard(news_id=news_id, match_id=match_id, cover=cover, tweaks=False)
     # A second callback can arrive while the first handler is reading the news from SQLite.
     if key in _writing:
         await callback.answer("Уже пишу, подожди немного ✍️")
@@ -374,6 +380,80 @@ async def _write_post(callback: CallbackQuery, message: Message, data: NewsActio
         await _set_text(target, render_post(post.text, signature), keyboard)
     finally:
         _writing.discard(key)
+
+
+async def _tweak_post(callback: CallbackQuery, message: Message, action: str,
+                      app: App) -> None:
+    """«✂️ Короче» / «🔥 Острее»: the model edits the post in this message (not a new one
+    from the source). A headline drawn on the cover stays as it is."""
+    writer = app.writer
+    if writer is None:
+        await callback.answer("Нейросеть не подключена: добавь GEMINI_TOKEN или GROQ_TOKEN "
+                              "в .env и перезапусти бота.", show_alert=True)
+        return
+    key = (message.chat.id, message.message_id)
+    if key in _writing:
+        await callback.answer("Уже пишу, подожди немного ✍️")
+        return
+    signature = app.config.post_signature
+    post, credit = post_from_html(message.html_text, signature)
+    if not post:
+        await callback.answer("Не нашёл текст поста.", show_alert=True)
+        return
+    _writing.add(key)
+    try:
+        await callback.answer(TWEAKS[action])
+        try:
+            source = await _post_source(message.reply_markup, app)
+            text = await writer.tweak_post(post, shorter=action == "cut", source=source)
+        except LLMError as exc:
+            log.warning("Не удалось переписать пост: %s", exc)
+            await message.answer(
+                "⚠️ Нейросети сейчас перегружены или закончился лимит. Попробуй через пару минут.")
+            return
+        except Exception:
+            log.exception("Ошибка при переписывании поста")
+            await message.answer("⚠️ Не получилось переписать пост. Подробности в logs/bot.log.")
+            return
+        if message.photo and _has_cover(message.reply_markup):
+            _, separator, body = text.partition("\n")
+            text = post.partition("\n")[0] + separator + body
+        if message.photo:
+            html_text = fit_post(text, _with_credit(signature, credit))
+        else:
+            html_text = render_post(text, signature)
+        await _set_text(message, html_text, message.reply_markup)
+    finally:
+        _writing.discard(key)
+
+
+async def _post_source(markup: InlineKeyboardMarkup | None, app: App) -> str:
+    """What the post in a message was written from (the news or the match result), found
+    by the «🔄 Другой вариант» button; empty when unknown."""
+    for row in markup.inline_keyboard if markup else ():
+        for button in row:
+            try:
+                data = NewsAction.unpack(button.callback_data or "")
+            except (TypeError, ValueError):
+                continue
+            if data.action in ("repost", "repostcov"):
+                record = await app.db.get_news(data.item)
+                return news_source(record) if record else ""
+            if data.action == "rempost" and data.item != "0":
+                try:
+                    found = await app.matches.find_match(data.item)
+                except Exception:
+                    log.exception("Не удалось загрузить матч %s", data.item)
+                    return ""
+                return html_to_text(render_result(*found)) if found else ""
+    return ""
+
+
+def _has_cover(markup: InlineKeyboardMarkup | None) -> bool:
+    """The post's picture is a news cover with the headline drawn on it."""
+    return markup is not None and any(
+        ":repostcov:" in (button.callback_data or "")
+        for row in markup.inline_keyboard for button in row)
 
 
 async def _publish(callback: CallbackQuery, message: Message, app: App) -> None:

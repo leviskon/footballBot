@@ -55,7 +55,8 @@ class NewsAction(CallbackData, prefix="n"):
     # "take" | "del" | "noop" — news buttons;
     # "post" — write a post about news ``item``; "mpost" — about ESPN match ``item`` ("0" in
     # older messages: the result text of this message); "repost" / "rempost" — another
-    # version of the post in this message; "pub" — copy this post to the channel.
+    # version of the post in this message; "cut" / "spice" — the same post shorter /
+    # sharper; "pub" — copy this post to the channel.
     action: str
     item: str
 
@@ -95,10 +96,12 @@ def match_keyboard(match_id: str) -> InlineKeyboardMarkup:
 
 
 def post_keyboard(*, news_id: str | None = None, match_id: str | None = None,
-                  publish: bool = False, cover: bool = False) -> InlineKeyboardMarkup:
+                  publish: bool = False, cover: bool = False,
+                  tweaks: bool = True) -> InlineKeyboardMarkup:
     """Under a written post: another version of it and, when a channel is set up,
-    «📢 В канал». Without ids it is a post about a match from an older message, whose result
-    text the post replies to."""
+    «📢 В канал»; below them «✂️ Короче» and «🔥 Острее» that edit this very post.
+    Without ids it is a post about a match from an older message, whose result text the
+    post replies to."""
     if news_id:
         action = NewsAction(action="repostcov" if cover else "repost", item=news_id)
     else:
@@ -107,7 +110,15 @@ def post_keyboard(*, news_id: str | None = None, match_id: str | None = None,
     if publish:
         row.append(InlineKeyboardButton(
             text="📢 В канал", callback_data=NewsAction(action="pub", item="-").pack()))
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    rows = [row]
+    if tweaks:
+        rows.append([
+            InlineKeyboardButton(text="✂️ Короче",
+                                 callback_data=NewsAction(action="cut", item="-").pack()),
+            InlineKeyboardButton(text="🔥 Острее",
+                                 callback_data=NewsAction(action="spice", item="-").pack()),
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def publish_keyboard() -> InlineKeyboardMarkup:

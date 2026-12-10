@@ -253,6 +253,45 @@ def find_duplicate(fingerprint: frozenset[str], lang: str,
     return best_id
 
 
+@dataclass(frozen=True, slots=True)
+class StoryGroup:
+    """One story as several outlets published it."""
+
+    ids: frozenset[str]
+    sources: frozenset[str]
+
+
+def story_groups(links: Iterable[tuple[str, str, str | None]]) -> dict[str, StoryGroup]:
+    """The group of every story id: all copies of the story and the sources behind them.
+
+    ``links`` are ``(id, source, dup_of)``. A duplicate points to the most similar story seen
+    before it, which may itself be a duplicate, so copies are joined transitively.
+    """
+    parent: dict[str, str] = {}
+
+    def root(item: str) -> str:
+        parent.setdefault(item, item)
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    sources: dict[str, str] = {}
+    for news_id, source, dup_of in links:
+        sources[news_id] = source
+        root(news_id)
+        if dup_of:
+            parent[root(news_id)] = root(dup_of)
+    members: dict[str, list[str]] = {}
+    for news_id in sources:
+        members.setdefault(root(news_id), []).append(news_id)
+    groups: dict[str, StoryGroup] = {}
+    for ids in members.values():
+        group = StoryGroup(frozenset(ids), frozenset(sources[i] for i in ids))
+        groups.update(dict.fromkeys(ids, group))
+    return groups
+
+
 # ---------------------------------------------------------------------- collector
 
 class NewsCollector:
@@ -292,6 +331,11 @@ class NewsCollector:
         seeded = set(await self._db.get_value(_SEEDED_SOURCES_KEY, []))
         if seeded & keys:
             await self._db.set_value(_SEEDED_SOURCES_KEY, sorted(seeded - keys))
+
+    async def story_groups(self) -> dict[str, StoryGroup]:
+        """Recent stories grouped with their copies from other outlets."""
+        since = int(time.time()) - 2 * DEDUP_WINDOW_SEC
+        return story_groups(await self._db.story_links(since))
 
     # ---------------------------------------------------------------- fetching
 

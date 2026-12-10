@@ -101,14 +101,32 @@ def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 
 # ------------------------------------------------------------------------- news
 
-def render_news(record: NewsRecord, tz: tzinfo) -> str:
+def plural(n: int, one: str, few: str, many: str) -> str:
+    """The Russian word form for ``n``: 1 источник, 3 источника, 5 источников."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def hot_line(outlets: int) -> str:
+    """The mark above a story that many outlets picked up."""
+    return (f"🔥 <b>Горячее</b> · пишут {outlets} "
+            f"{plural(outlets, 'источник', 'источника', 'источников')}")
+
+
+def render_news(record: NewsRecord, tz: tzinfo, *, hot: int = 0) -> str:
+    """A news item for the editor. ``hot`` — how many outlets carry the story, when there
+    are enough of them to mark it «🔥 Горячее»."""
     categories = [CATEGORY_BY_KEY[k] for k in record.categories if k in CATEGORY_BY_KEY]
     source = SOURCE_BY_KEY.get(record.source)
     meta = [f"{c.emoji} {c.name}" for c in categories[:2]]
     meta.append(source.name if source else record.source)
     meta.append(format_time(record.published_at, tz))
 
-    lines = [f"<i>{esc(' · '.join(meta))}</i>", "", f"<b>{esc(record.title)}</b>"]
+    lines = [hot_line(hot)] if hot else []
+    lines += [f"<i>{esc(' · '.join(meta))}</i>", "", f"<b>{esc(record.title)}</b>"]
     summary = record.summary
     if source and source.telegram:
         summary = summary.removeprefix(record.title.removesuffix("…")).lstrip()
@@ -387,6 +405,45 @@ def render_post(post: str, signature: str = "") -> str:
         text += "\n\n" + "\n\n".join(_block_html(block) for block in blocks)
     text += signature_block(signature)
     return truncate(text, MESSAGE_LIMIT) if len(text) > MESSAGE_LIMIT else text
+
+
+_QUOTE_HTML_RE = re.compile(r"<blockquote[^>]*>(.*?)</blockquote>", re.DOTALL)
+_BOLD_HTML_RE = re.compile(r"<b>(.*?)</b>", re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _plain(fragment: str) -> str:
+    return html.unescape(_TAG_RE.sub("", fragment))
+
+
+def post_from_html(text_html: str, signature: str = "") -> tuple[str, str]:
+    """A post as it was sent (Telegram's HTML of the message) back in the writer's format:
+    ``**bold**`` and ``>`` quote lines, without the channel signature. Also returns the
+    photo credit line that followed the signature."""
+    blocks = [b.strip() for b in re.split(r"\n[ \t]*\n", text_html.replace("\u2800", ""))
+              if b.strip()]
+    credit = ""
+    if blocks:
+        lines = [line.strip() for line in _plain(blocks[-1]).split("\n") if line.strip()]
+        signature_lines = [line.strip() for line in signature_text(signature).split("\n")
+                           if line.strip()]
+        signed = bool(signature_lines) and lines[:len(signature_lines)] == signature_lines
+        rest = lines[len(signature_lines):] if signed else lines
+        if (signed or rest) and all(line.startswith("📷") for line in rest):
+            credit = "\n".join(rest)
+            blocks.pop()
+    if not blocks:
+        return "", credit
+    headline, _, first = blocks[0].partition("\n")
+    parts = [_plain(headline).strip()]
+    for block in ([first] if first.strip() else []) + blocks[1:]:
+        quote = _QUOTE_HTML_RE.fullmatch(block)
+        if quote:
+            parts.append("\n".join(f"> {line.strip()}" for line in _plain(quote[1]).split("\n")
+                                    if line.strip()))
+        else:
+            parts.append(_plain(_BOLD_HTML_RE.sub(r"**\1**", block)).strip())
+    return "\n\n".join(part for part in parts if part), credit
 
 
 def tg_len(text: str) -> int:

@@ -270,3 +270,43 @@ def test_quote_credit_without_mark_and_inner_quotes():
     assert render_post("ЗАГОЛОВОК\n\n> «Реал» сильнее, чем «Барселона»\n— Анчелотти") == (
         "<b>ЗАГОЛОВОК</b>\n\n<blockquote>«„Реал“ сильнее, чем „Барселона“»\n— Анчелотти"
         "</blockquote>")
+
+
+def test_post_from_html_restores_the_writer_format():
+    from bot.render import post_from_html
+
+    post = ("🔥 АРТЕТА ВСТУПИЛСЯ ЗА САКУ\n\n🗣 Тренер ответил на критику после **0:2**.\n\n"
+            "> «Букайо — один из лучших. Это ничего не меняет»\n> — Микель Артета")
+    signature = "[FUTERA](https://t.me/futeraball)"
+    sent = fit_post(post, signature + "\n📷 Фото: Getty")
+    assert post_from_html(sent, signature) == (post, "📷 Фото: Getty")
+    assert post_from_html(render_post(post), "") == (post, "")
+    assert post_from_html(render_post("ЗАГОЛОВОК\n\nТекст & <код>", signature), signature) == (
+        "ЗАГОЛОВОК\n\nТекст & <код>", "")
+
+
+def test_tweak_asks_for_the_same_post_edited():
+    provider = FakeProvider("A", answer="✂️ КОРОЧЕ\n\nСуть.")
+    writer = PostWriter(FakeHttp(), [provider])
+    assert asyncio.run(writer.tweak_post("ЗАГОЛОВОК\n\nТекст.", shorter=True)) == "✂️ КОРОЧЕ\n\nСуть."
+    assert "Сократи" in provider.prompts[0] and provider.prompts[0].endswith("ЗАГОЛОВОК\n\nТекст.")
+    asyncio.run(writer.tweak_post("ЗАГОЛОВОК\n\nТекст.", shorter=False))
+    assert "острее" in provider.prompts[1]
+
+
+def test_post_keyboard_has_tweaks_unless_it_is_a_retry():
+    rows = post_keyboard(news_id="n1", publish=True).inline_keyboard
+    assert [b.text for b in rows[1]] == ["✂️ Короче", "🔥 Острее"]
+    assert len(post_keyboard(news_id="n1", tweaks=False).inline_keyboard) == 1
+
+
+def test_hot_line_plural():
+    from datetime import timezone
+
+    from bot.render import hot_line, render_news
+
+    assert hot_line(3).endswith("пишут 3 источника")
+    assert hot_line(5).endswith("пишут 5 источников")
+    assert hot_line(21).endswith("пишут 21 источник")
+    assert render_news(RECORD, timezone.utc, hot=4).startswith("🔥 <b>Горячее</b> · пишут 4")
+    assert "Горячее" not in render_news(RECORD, timezone.utc)

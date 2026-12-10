@@ -109,6 +109,17 @@ MATCH_TASK = """Сделай пост об итоге матча.
 Глагол подбери по счёту и ходу игры (обыграла, разгромила, вырвала победу, сыграли вничью…).
 Дальше ОДИН абзац из 2–3 предложений с эмодзи: самое яркое в матче (камбэк, победный гол на последних минутах, удаление, дубль) и чем результат важен, если это понятно из данных. **Жирным** — 1–2 ключевых момента. Цитат нет: в данных их нет. Полный список голов с минутами не перечисляй — он есть на карточке матча. Весь пост — 150–300 знаков. Ничего не выдумывай."""
 
+TWEAK_RULES = """Факты — только из поста и исходных данных под ним (если они есть): не добавляй ни счёта, ни результатов, ни сроков, ни последствий, ни выводов о турнире, которых там нет, даже если кажется, что знаешь их. Сохрани формат: первая строка — заголовок, блоки через пустую строку, цитата строками с «>», строка «🗞», если она есть, остаётся."""
+
+SHORTER_TASK = """Сократи этот пост: вычеркни лишнее, а не пересказывай заново. Убери повторы, второстепенные подробности, абзацы контекста и концовку; длинную цитату сократи, поставив «…» на месте пропуска, но слова в ней не меняй. Заголовок можно оставить как есть или укоротить. Весь пост — не длиннее {limit} знаков."""
+
+SHARPER_TASK = """Перепиши этот пост острее и интригующее. Разница должна быть видна сразу, но пост — не длиннее {limit} знаков.
+- Новый заголовок, не похожий на старый: сыграй на контрасте, недоговорённости или самом неожиданном факте из поста. Сухо: «ЭДЕГОР ВЫСКАЗАЛСЯ О ПОРАЖЕНИИ». Остро: «❗️ ЭДЕГОР НЕ СТАЛ ИСКАТЬ ОПРАВДАНИЙ».
+- Лид — сразу с самого яркого, живыми глаголами, без канцелярита.
+- Можно закончить короткой хлёсткой фразой, если она добавляет смысл и прямо следует из фактов поста (например: «Осталось дождаться подписи.»). Пустые фразы вроде «Статистика говорит сама за себя» и вопросы к читателю не пиши; нечего сказать — не заканчивай ничем.
+- Заголовок понятен без пояснений: без вычурных метафор и игры слов, которые надо разгадывать. Не преувеличивай: «кровавый», «жестокий», «провал», «сенсация», «кризис» — только если так сказано в посте или исходных данных.
+- Факты, цифры, имена, первоисточник и цитату не меняй."""
+
 
 NAMES_SYSTEM = """Ты переводишь имена футболистов на русский язык так, как их пишут русские спортивные СМИ (Sports.ru, «Чемпионат», «Спорт-Экспресс»)."""
 
@@ -136,6 +147,26 @@ def news_prompt(record: NewsRecord, article: str) -> str:
 
 def match_prompt(result_text: str) -> str:
     return f"{MATCH_TASK}\n\nДанные матча:\n{result_text}"
+
+
+def tweak_prompt(post: str, *, shorter: bool, source: str = "") -> str:
+    """A shorter post has a hard length target (models otherwise just reword it); a sharper
+    one may not grow. ``source`` — what the post was written from, to check facts against."""
+    size = len(post.replace("**", ""))
+    task = (SHORTER_TASK.format(limit=max(100, size * 2 // 3)) if shorter
+            else SHARPER_TASK.format(limit=size + 30))
+    prompt = f"{task}\n\n{TWEAK_RULES}\n\nПост:\n{post}"
+    if source:
+        prompt += f"\n\nИсходные данные (только для проверки фактов):\n{source}"
+    return prompt
+
+
+def news_source(record: NewsRecord) -> str:
+    """What a news post was written from, in short (for :func:`tweak_prompt`)."""
+    parts = [f"Заголовок: {record.title}"]
+    if record.summary:
+        parts.append(f"Анонс: {truncate(record.summary, 1500)}")
+    return "\n".join(parts)
 
 
 # ------------------------------------------------------------------ article text
@@ -452,6 +483,10 @@ class PostWriter:
 
     async def match_post(self, result_text: str) -> str:
         return await self._generate(match_prompt(result_text))
+
+    async def tweak_post(self, post: str, *, shorter: bool, source: str = "") -> str:
+        """The same post, shorter («✂️ Короче») or with a sharper pitch («🔥 Острее»)."""
+        return await self._generate(tweak_prompt(post, shorter=shorter, source=source))
 
     async def russian_surnames(self, names: Sequence[str]) -> dict[str, str]:
         """Russian surnames for player names as ESPN writes them (only the ones the model

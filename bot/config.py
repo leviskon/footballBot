@@ -44,6 +44,7 @@ class Config:
     post_signature: str = ""
     card_brand: str = ""
     channel_id: int | str | None = None  # «@username» or «-100…»
+    hot_sources: int = 3  # «🔥 Горячее» from this many outlets carrying a story; 0 — off
 
 
 def _env(name: str) -> str:
@@ -190,4 +191,5 @@ def load_config(*, require_token: bool = True) -> Config:
         post_signature=_env("POST_SIGNATURE").replace("\\n", "\n"),
         card_brand=_env("CARD_BRAND"),
         channel_id=_parse_channel(_env("CHANNEL_ID")),
+        hot_sources=_int_env("HOT_SOURCES", 3, 0, 20),
     )

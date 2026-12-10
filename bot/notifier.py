@@ -23,6 +23,11 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 4
 
 
+def _preview(url: str | None) -> LinkPreviewOptions:
+    return (LinkPreviewOptions(url=url, prefer_large_media=True) if url
+            else LinkPreviewOptions(is_disabled=True))
+
+
 class DeliveryError(Exception):
     """Telegram is unreachable right now — try again later."""
 
@@ -42,10 +47,23 @@ class Notifier:
         Returns False when Telegram rejected the message for everyone; raises
         ``DeliveryError`` when it could not be delivered because Telegram is unreachable.
         """
-        async def deliver(chat_id: int) -> bool:
-            return await self.send(chat_id, text, keyboard=keyboard, preview_url=preview_url)
+        return bool(await self.broadcast_messages(text, keyboard=keyboard,
+                                                  preview_url=preview_url))
 
-        return await self._broadcast(deliver)
+    async def broadcast_messages(self, text: str, *,
+                                 keyboard: InlineKeyboardMarkup | None = None,
+                                 preview_url: str | None = None) -> list[Message]:
+        """:meth:`broadcast` that returns the sent messages (to edit them later)."""
+        sent: list[Message] = []
+
+        async def deliver(chat_id: int) -> bool:
+            message = await self.send(chat_id, text, keyboard=keyboard, preview_url=preview_url)
+            if message is not None:
+                sent.append(message)
+            return message is not None
+
+        await self._broadcast(deliver)
+        return sent
 
     async def broadcast_photo(self, photo: bytes, caption: str | None = None, *,
                               keyboard: InlineKeyboardMarkup | None = None) -> bool:
@@ -78,9 +96,9 @@ class Notifier:
 
     async def send(self, chat_id: int, text: str, *,
                    keyboard: InlineKeyboardMarkup | None = None,
-                   preview_url: str | None = None) -> bool:
-        state = {"preview": (LinkPreviewOptions(url=preview_url, prefer_large_media=True)
-                             if preview_url else LinkPreviewOptions(is_disabled=True))}
+                   preview_url: str | None = None) -> Message | None:
+        """The sent message, or None when Telegram rejected it."""
+        state = {"preview": _preview(preview_url)}
 
         async def call(markup: InlineKeyboardMarkup | None) -> Message:
             return await self._bot.send_message(chat_id, text, reply_markup=markup,
@@ -93,7 +111,35 @@ class Notifier:
                 return True
             return False
 
-        return await self._deliver(chat_id, call, keyboard, on_bad_request) is not None
+        return await self._deliver(chat_id, call, keyboard, on_bad_request)
+
+    async def edit_text(self, chat_id: int, message_id: int, text: str, *,
+                        keyboard: InlineKeyboardMarkup | None = None,
+                        preview_url: str | None = None) -> bool:
+        """Replace the text of a sent message. False when that is impossible (the message
+        was deleted, Telegram is unreachable…): an edit is never worth a retry."""
+        preview = _preview(preview_url)
+        async with self._lock:
+            for _ in range(2):
+                await self._throttle()
+                try:
+                    await self._bot.edit_message_text(
+                        text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard,
+                        link_preview_options=preview)
+                    return True
+                except TelegramBadRequest as exc:
+                    message = exc.message.lower()
+                    if "not modified" in message:
+                        return True
+                    if not preview.is_disabled and ("preview" in message or "webpage" in message):
+                        preview = LinkPreviewOptions(is_disabled=True)
+                        continue
+                    log.info("Не удалось обновить сообщение %s: %s", message_id, exc.message)
+                    return False
+                except TelegramAPIError as exc:
+                    log.info("Не удалось обновить сообщение %s: %s", message_id, exc)
+                    return False
+        return False
 
     async def send_photo(self, chat_id: int, photo: InputFile | str, caption: str | None = None,
                          *, keyboard: InlineKeyboardMarkup | None = None) -> Message | None:
