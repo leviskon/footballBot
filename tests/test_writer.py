@@ -64,16 +64,16 @@ def test_clean_post_strips_markdown_and_hashtags():
 def test_render_post_bold_headline_and_signature():
     text = render_post("🚨 «РЕАЛ» & ВАЛЬВЕРДЕ\n\nТекст <поста>.", "⚽️ FUTERA | Футбол")
     assert text == ("<b>🚨 «РЕАЛ» &amp; ВАЛЬВЕРДЕ</b>\n\nТекст &lt;поста&gt;."
-                    "\n\n\n⚽️ FUTERA | Футбол")
+                    "\n\n⚽️ FUTERA | Футбол")
     assert render_post("ЗАГОЛОВОК") == "<b>ЗАГОЛОВОК</b>"
 
 
 def test_signature_with_hidden_link():
     signature = "[FUTERA](https://t.me/futeraball)"
     text = render_post("🚨 ЗАГОЛОВОК\n\nТекст.", signature)
-    assert text.endswith('\n\n\n<a href="https://t.me/futeraball">FUTERA</a>')
+    assert text.endswith('\n\n<a href="https://t.me/futeraball">FUTERA</a>')
     assert render_post("ЗАГОЛОВОК", "<b> & [ФУТЕРА](https://t.me/x?a=1&b=2)") == (
-        '<b>ЗАГОЛОВОК</b>\n\n\n&lt;b&gt; &amp; '
+        '<b>ЗАГОЛОВОК</b>\n\n&lt;b&gt; &amp; '
         '<a href="https://t.me/x?a=1&amp;b=2">ФУТЕРА</a>')
     # the caption limit counts the visible word, not the hidden URL
     body = "Слово " * 160
@@ -84,7 +84,7 @@ def test_signature_with_hidden_link():
 def test_render_post_bold_and_quote():
     text = render_post("🚨 ЗАГОЛОВОК\n\n💰 Сумма — **100 млн €**.\n\n> «Цитата»\n> — Автор", "FUTERA")
     assert text == ("<b>🚨 ЗАГОЛОВОК</b>\n\n💰 Сумма — <b>100 млн €</b>.\n\n"
-                    "<blockquote>«Цитата»\n— Автор</blockquote>\n\n\nFUTERA")
+                    "<blockquote>«Цитата»\n— Автор</blockquote>\n\nFUTERA")
 
 
 def test_clean_post_keeps_short_bold_and_quote_lines():

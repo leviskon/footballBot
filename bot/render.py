@@ -333,7 +333,7 @@ def render_post(post: str, signature: str = "") -> str:
     if blocks:
         text += "\n\n" + "\n\n".join(_block_html(block) for block in blocks)
     if signature.strip():
-        text += f"\n\n\n{signature_html(signature.strip())}"
+        text += f"\n\n{signature_html(signature.strip())}"
     return truncate(text, MESSAGE_LIMIT) if len(text) > MESSAGE_LIMIT else text
 
 
@@ -352,7 +352,7 @@ def fit_post(post: str, signature: str = "", limit: int = CAPTION_LIMIT) -> str:
     headline, _, body = post.strip().partition("\n")
     blank = body.startswith("\n")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body.strip("\n")) if p.strip()]
-    tail = f"\n\n\n{signature_text(signature.strip())}" if signature.strip() else ""
+    tail = f"\n\n{signature_text(signature.strip())}" if signature.strip() else ""
 
     def assemble(parts: list[str]) -> str:
         if not parts:

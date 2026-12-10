@@ -248,7 +248,7 @@ def test_double_tap_during_news_lookup_creates_one_cover():
 def test_wikipedia_credit_is_kept_in_every_version():
     app = make_app()
     post = FakeMessage(photo=[SimpleNamespace(file_id="existing")])
-    post.caption = "🚨 ВАРИАНТ 1\n\nТекст.\n\n\n⚽️ FUTERA\n📷 Zafer / Wikimedia Commons, CC BY 4.0"
+    post.caption = "🚨 ВАРИАНТ 1\n\nТекст.\n\n⚽️ FUTERA\n📷 Zafer / Wikimedia Commons, CC BY 4.0"
     asyncio.run(_write_post(FakeCallback(), post, NewsAction(action="repost", item="n1"), app))
     assert "Текст 1." in post.caption
     assert post.caption.endswith("📷 Zafer / Wikimedia Commons, CC BY 4.0")
