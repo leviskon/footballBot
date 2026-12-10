@@ -303,6 +303,28 @@ def _block_html(block: Block) -> str:
     return "\n".join(inline_html(line) for line in block.lines)
 
 
+# «[FUTERA](https://t.me/futeraball)» in POST_SIGNATURE: the text with a hidden link.
+_LINK_RE = re.compile(r"\[([^\[\]\n]+)\]\((https?://[^\s()]+)\)")
+
+
+def signature_html(signature: str) -> str:
+    """The channel signature in Telegram HTML: escaped, ``[text](url)`` becomes a link."""
+    parts: list[str] = []
+    last = 0
+    for match in _LINK_RE.finditer(signature):
+        parts.append(esc(signature[last:match.start()]))
+        url = html.escape(match.group(2), quote=True)
+        parts.append(f'<a href="{url}">{esc(match.group(1))}</a>')
+        last = match.end()
+    parts.append(esc(signature[last:]))
+    return "".join(parts)
+
+
+def signature_text(signature: str) -> str:
+    """The signature as the reader sees it (links shown by their text only)."""
+    return _LINK_RE.sub(r"\1", signature)
+
+
 def render_post(post: str, signature: str = "") -> str:
     """A written channel post: the headline in bold, bold facts and quotes, the channel
     signature at the end."""
@@ -311,7 +333,7 @@ def render_post(post: str, signature: str = "") -> str:
     if blocks:
         text += "\n\n" + "\n\n".join(_block_html(block) for block in blocks)
     if signature.strip():
-        text += f"\n\n\n{esc(signature.strip())}"
+        text += f"\n\n\n{signature_html(signature.strip())}"
     return truncate(text, MESSAGE_LIMIT) if len(text) > MESSAGE_LIMIT else text
 
 
@@ -330,7 +352,7 @@ def fit_post(post: str, signature: str = "", limit: int = CAPTION_LIMIT) -> str:
     headline, _, body = post.strip().partition("\n")
     blank = body.startswith("\n")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body.strip("\n")) if p.strip()]
-    tail = f"\n\n\n{signature.strip()}" if signature.strip() else ""
+    tail = f"\n\n\n{signature_text(signature.strip())}" if signature.strip() else ""
 
     def assemble(parts: list[str]) -> str:
         if not parts:
