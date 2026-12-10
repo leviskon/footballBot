@@ -64,27 +64,27 @@ def test_clean_post_strips_markdown_and_hashtags():
 def test_render_post_bold_headline_and_signature():
     text = render_post("🚨 «РЕАЛ» & ВАЛЬВЕРДЕ\n\nТекст <поста>.", "⚽️ FUTERA | Футбол")
     assert text == ("<b>🚨 «РЕАЛ» &amp; ВАЛЬВЕРДЕ</b>\n\nТекст &lt;поста&gt;."
-                    "\n\n⚽️ FUTERA | Футбол")
+                    "\n\n⚽️ FUTERA | Футбол\n\u2800")
     assert render_post("ЗАГОЛОВОК") == "<b>ЗАГОЛОВОК</b>"
 
 
 def test_signature_with_hidden_link():
     signature = "[FUTERA](https://t.me/futeraball)"
     text = render_post("🚨 ЗАГОЛОВОК\n\nТекст.", signature)
-    assert text.endswith('\n\n<a href="https://t.me/futeraball">FUTERA</a>')
+    assert text.endswith('\n\n<a href="https://t.me/futeraball">FUTERA</a>\n\u2800')
     assert render_post("ЗАГОЛОВОК", "<b> & [ФУТЕРА](https://t.me/x?a=1&b=2)") == (
         '<b>ЗАГОЛОВОК</b>\n\n&lt;b&gt; &amp; '
-        '<a href="https://t.me/x?a=1&amp;b=2">ФУТЕРА</a>')
+        '<a href="https://t.me/x?a=1&amp;b=2">ФУТЕРА</a>\n\u2800')
     # the caption limit counts the visible word, not the hidden URL
     body = "Слово " * 160
     fitted = fit_post(f"ЗАГОЛОВОК\n\n{body.strip()}.", signature)
-    assert plain_len(fitted) <= CAPTION_LIMIT and fitted.endswith(">FUTERA</a>")
+    assert plain_len(fitted) <= CAPTION_LIMIT and fitted.endswith(">FUTERA</a>\n\u2800")
 
 
 def test_render_post_bold_and_quote():
     text = render_post("🚨 ЗАГОЛОВОК\n\n💰 Сумма — **100 млн €**.\n\n> «Цитата»\n> — Автор", "FUTERA")
     assert text == ("<b>🚨 ЗАГОЛОВОК</b>\n\n💰 Сумма — <b>100 млн €</b>.\n\n"
-                    "<blockquote>«Цитата»\n— Автор</blockquote>\n\nFUTERA")
+                    "<blockquote>«Цитата»\n— Автор</blockquote>\n\nFUTERA\n\u2800")
 
 
 def test_clean_post_keeps_short_bold_and_quote_lines():
@@ -182,7 +182,7 @@ def test_fit_post_respects_the_caption_limit():
     long = "🚨 ЗАГОЛОВОК\n\n" + "\n\n".join(["Предложение номер один. " * 12] * 4)
     fitted = fit_post(long, "⚽️ FUTERA | Больше, чем просто футбол.")
     assert plain_len(fitted) <= CAPTION_LIMIT
-    assert fitted.startswith("<b>🚨 ЗАГОЛОВОК</b>") and fitted.endswith("просто футбол.")
+    assert fitted.startswith("<b>🚨 ЗАГОЛОВОК</b>") and fitted.endswith("просто футбол.\n\u2800")
 
     one_huge_paragraph = "ЗАГОЛОВОК\n" + "Очень длинное предложение без конца " * 60
     assert plain_len(fit_post(one_huge_paragraph, "подпись")) <= CAPTION_LIMIT

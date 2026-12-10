@@ -320,6 +320,11 @@ def signature_html(signature: str) -> str:
     return "".join(parts)
 
 
+# An empty line under the signature. Telegram trims trailing blank lines, so the last line
+# holds an invisible Braille blank (U+2800), which it keeps.
+SIGNATURE_END = "\n\u2800"
+
+
 def signature_text(signature: str) -> str:
     """The signature as the reader sees it (links shown by their text only)."""
     return _LINK_RE.sub(r"\1", signature)
@@ -333,7 +338,7 @@ def render_post(post: str, signature: str = "") -> str:
     if blocks:
         text += "\n\n" + "\n\n".join(_block_html(block) for block in blocks)
     if signature.strip():
-        text += f"\n\n{signature_html(signature.strip())}"
+        text += f"\n\n{signature_html(signature.strip())}{SIGNATURE_END}"
     return truncate(text, MESSAGE_LIMIT) if len(text) > MESSAGE_LIMIT else text
 
 
@@ -352,7 +357,8 @@ def fit_post(post: str, signature: str = "", limit: int = CAPTION_LIMIT) -> str:
     headline, _, body = post.strip().partition("\n")
     blank = body.startswith("\n")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body.strip("\n")) if p.strip()]
-    tail = f"\n\n{signature_text(signature.strip())}" if signature.strip() else ""
+    tail = (f"\n\n{signature_text(signature.strip())}{SIGNATURE_END}"
+            if signature.strip() else "")
 
     def assemble(parts: list[str]) -> str:
         if not parts:

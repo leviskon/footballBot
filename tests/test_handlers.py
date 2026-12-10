@@ -164,13 +164,13 @@ def test_news_post_is_sent_as_a_photo_and_rewritten_in_place():
     assert placeholder.deleted
     assert post.sent_photo.filename == "futera-cover.jpg"
     assert post.caption.startswith("<b>🚨 ВАРИАНТ 1</b>")
-    assert post.caption.endswith("⚽️ FUTERA\n📷 Фото: news.example")
+    assert post.caption.endswith("⚽️ FUTERA\n📷 Фото: news.example\n\u2800")
     rewrite = NewsAction.unpack(post.markup.inline_keyboard[0][0].callback_data)
     assert rewrite == NewsAction(action="repostcov", item="n1")
 
     asyncio.run(_write_post(FakeCallback(), post, rewrite, app))
     assert post.caption.startswith("<b>🚨 ВАРИАНТ 1</b>") and "Текст 2." in post.caption
-    assert post.caption.endswith("📷 Фото: news.example")
+    assert post.caption.endswith("📷 Фото: news.example\n\u2800")
     assert app.news_covers.calls == [(RECORD, "🚨 ВАРИАНТ 1", b"\xff\xd8jpeg")]
     assert app.photos.calls == [(RECORD, (RECORD.image,))]
 
@@ -251,7 +251,7 @@ def test_wikipedia_credit_is_kept_in_every_version():
     post.caption = "🚨 ВАРИАНТ 1\n\nТекст.\n\n⚽️ FUTERA\n📷 Zafer / Wikimedia Commons, CC BY 4.0"
     asyncio.run(_write_post(FakeCallback(), post, NewsAction(action="repost", item="n1"), app))
     assert "Текст 1." in post.caption
-    assert post.caption.endswith("📷 Zafer / Wikimedia Commons, CC BY 4.0")
+    assert post.caption.endswith("📷 Zafer / Wikimedia Commons, CC BY 4.0\n\u2800")
 
 
 class FakeChannel:
