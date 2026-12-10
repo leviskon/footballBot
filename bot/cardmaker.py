@@ -15,7 +15,7 @@ from .catalog import Category
 from .daycard import render_league_card
 from .espn import Match, TeamScore
 from .net import FetchError, HttpClient
-from .render import CAPTION_LIMIT, plain_len, render_league_day, signature_block, team_name
+from .render import render_league_day, signature_block, team_name
 from .photos import PhotoFinder
 from .storage import Storage
 from .textutil import fold
@@ -39,8 +39,7 @@ class DayPost:
 
     league: Category
     photo: bytes | None  # the FUTERA card; None when it could not be drawn
-    caption: str  # HTML: the photo caption, or the whole message when there is no photo
-    rest: str = ""  # the match list, when it did not fit into the caption
+    caption: str  # HTML: a short photo caption, or the whole schedule when there is no photo
 
 
 def _stems(name: str) -> list[str]:
@@ -179,7 +178,7 @@ class CardMaker:
         return await asyncio.to_thread(render_card, card)
 
     async def day_posts(self, day: date, groups: Sequence[tuple[Category, Sequence[Match]]],
-                        tz: tzinfo, *, tz_label: str = "", signature: str = "") -> list[DayPost]:
+                        tz: tzinfo, *, signature: str = "") -> list[DayPost]:
         """A card and a caption for every competition of the day, in the given order."""
         urls = dict.fromkeys(url for _, fixtures in groups for match in fixtures
                              for url in (match.home.logo, match.away.logo, match.league_logo)
@@ -208,12 +207,11 @@ class CardMaker:
             except Exception:
                 log.exception("Не удалось нарисовать расписание %s на %s", league.name, day)
                 photo = None
-            heading, lines = render_league_day(day, league, fixtures, tz, tz_label=tz_label)
-            caption = f"{heading}\n\n{lines}{tail}"
-            if photo is not None and plain_len(caption) > CAPTION_LIMIT:
-                posts.append(DayPost(league, photo, heading + tail, lines))
+            heading, lines = render_league_day(day, league, fixtures, tz)
+            if photo is not None:  # the matches are on the card: just say what it is
+                posts.append(DayPost(league, photo, heading + tail))
             else:
-                posts.append(DayPost(league, photo, caption))
+                posts.append(DayPost(league, None, f"{heading}\n\n{lines}{tail}"))
         return posts
 
 

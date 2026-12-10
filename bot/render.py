@@ -200,14 +200,23 @@ def _match_line(match: Match, tz: tzinfo) -> str:
     return f"<code>{kickoff}</code> {home} — {away}"
 
 
-def render_league_day(day: date, league: Category, matches: Sequence[Match], tz: tzinfo, *,
-                      tz_label: str = "") -> tuple[str, str]:
-    """The heading and the match list of one competition's day (photo caption of its card)."""
-    finished = all(m.is_final or m.is_cancelled for m in matches)
-    parts = ["итоги " + format_day(day) if finished else format_day(day)]
-    if not finished and tz_label:
-        parts.append(tz_label)
-    heading = f"{league.emoji} <b>{esc(league.name)}</b> · {esc(' · '.join(parts))}"
+# «Расписание Лиги чемпионов на …»: competition names in the genitive case.
+_GENITIVE = {
+    "epl": "АПЛ", "laliga": "Ла Лиги", "bundesliga": "Бундеслиги", "seriea": "Серии А",
+    "ligue1": "Лиги 1", "ucl": "Лиги чемпионов", "uel": "Лиги Европы",
+    "uecl": "Лиги конференций", "unl": "Лиги наций",
+}
+
+
+def render_league_day(day: date, league: Category, matches: Sequence[Match],
+                      tz: tzinfo) -> tuple[str, str]:
+    """A one-line caption for a competition's card and its match list (shown only when the
+    card could not be drawn: the card itself carries the matches)."""
+    name = esc(_GENITIVE.get(league.key, league.name))
+    if all(m.is_final or m.is_cancelled for m in matches):
+        heading = f"🏁 <b>Итоги {name} за {format_day(day)}</b>"
+    else:
+        heading = f"{league.emoji} <b>Расписание {name} на {format_day(day)}</b>"
     ordered = sorted(matches, key=lambda m: (m.kickoff, m.id))
     return heading, "\n".join(_match_line(m, tz) for m in ordered)
 

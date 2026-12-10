@@ -110,22 +110,32 @@ def test_day_posts_one_card_per_competition_with_caption(tmp_path):
                         TeamScore("1", "Arsenal", None, None, False, logo="https://img/a.png"),
                         TeamScore("2", "Real Madrid", None, None, False),
                         league_logo="https://img/ucl.png", stage="league-phase")
-        long_names = [replace(fixture, id=str(i), home=replace(fixture.home, name="Arsenal " + "x" * 40))
-                      for i in range(30)]
+        final = replace(fixture, state="post", status_name="STATUS_FULL_TIME", completed=True,
+                        home=replace(fixture.home, score=2), away=replace(fixture.away, score=4))
         db = await Storage.open(tmp_path / "t.sqlite3")
         http = FakeHttp({"https://img/a.png": png((200, 0, 0, 255))})
         maker = CardMaker(http, db, None, PhotoFinder(http, db), brand="FUTERA")
-        short, crowded = await maker.day_posts(
-            kickoff.date(), [(UCL, [fixture]), (EPL, long_names)], MOSCOW_TZ, tz_label="МСК",
+        upcoming, results = await maker.day_posts(
+            kickoff.date(), [(UCL, [fixture]), (EPL, [final])], MOSCOW_TZ,
             signature="[FUTERA](https://t.me/futeraball)")
-        assert short.league is UCL and short.photo[:2] == b"\xff\xd8" and not short.rest
-        assert short.caption.startswith("🏆 <b>Лига чемпионов</b> · 9 декабря · МСК\n\n")
-        assert "<code>23:00</code> Арсенал — Реал Мадрид" in short.caption
-        assert short.caption.endswith('<a href="https://t.me/futeraball">FUTERA</a>\n\u2800')
+        # the matches are on the card: the caption only says what it is
+        assert upcoming.league is UCL and upcoming.photo[:2] == b"\xff\xd8"
+        assert upcoming.caption == ("🏆 <b>Расписание Лиги чемпионов на 9 декабря</b>\n\n"
+                                    '<a href="https://t.me/futeraball">FUTERA</a>\n\u2800')
+        assert results.caption.startswith("🏁 <b>Итоги АПЛ за 9 декабря</b>")
         assert "https://img/a.png" in http.requested and "https://img/ucl.png" in http.requested
-        # too long for a photo caption: the heading stays, the list follows as a message
-        assert crowded.caption.startswith("🏴") and "<code>" not in crowded.caption
-        assert crowded.rest.count("<code>23:00</code>") == 30
+
+        def broken(*args, **kwargs):
+            raise OSError("no fonts")
+
+        import bot.cardmaker as cardmaker
+        original, cardmaker.render_league_card = cardmaker.render_league_card, broken
+        try:  # no card: the schedule itself goes as text
+            [text_only] = await maker.day_posts(kickoff.date(), [(UCL, [fixture])], MOSCOW_TZ)
+        finally:
+            cardmaker.render_league_card = original
+        assert text_only.photo is None
+        assert "<code>23:00</code> Арсенал — Реал Мадрид" in text_only.caption
         await db.close()
 
     asyncio.run(scenario())

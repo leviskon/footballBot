@@ -31,7 +31,7 @@ from .news import MAX_DELIVERY_ATTEMPTS, CycleReport, NewsCollector
 from .newscover import NewsCoverMaker
 from .notifier import DeliveryError, Notifier
 from .render import (
-    CAPTION_LIMIT, fit_post, plain_len, render_news, render_post, render_result, split_message,
+    CAPTION_LIMIT, fit_post, plain_len, render_news, render_post, render_result,
 )
 from .keyboards import match_keyboard, news_keyboard, post_keyboard, publish_keyboard
 from .settings import BotSettings, SettingsStore
@@ -144,7 +144,7 @@ class App:
 
     async def _send_day(self, day: date, groups: list[tuple[Category, list[Match]]]) -> bool:
         """The morning preview: a FUTERA card per competition with «📢 В канал»."""
-        posts = await self.cards.day_posts(day, groups, MOSCOW_TZ, tz_label="МСК",
+        posts = await self.cards.day_posts(day, groups, MOSCOW_TZ,
                                            signature=self.config.post_signature)
         keyboard = publish_keyboard() if self.channel is not None else None
         delivered = False
@@ -154,8 +154,6 @@ class App:
                                                            keyboard=keyboard)
             else:
                 sent = await self.notifier.broadcast(post.caption, keyboard=keyboard)
-            for chunk in split_message(post.rest) if post.rest else ():
-                await self.notifier.broadcast(chunk)
             delivered |= sent
         return delivered
 

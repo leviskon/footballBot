@@ -73,8 +73,8 @@ def today_app(groups, posts, failed=(), channel=True):
         assert tz == MOSCOW_TZ
         return day, groups, list(failed)
 
-    async def day_posts(actual_day, actual_groups, tz, *, tz_label, signature):
-        calls.append((actual_day, actual_groups, tz, tz_label, signature))
+    async def day_posts(actual_day, actual_groups, tz, *, signature):
+        calls.append((actual_day, actual_groups, tz, signature))
         return posts
 
     return SimpleNamespace(matches=SimpleNamespace(day_overview=overview),
@@ -102,19 +102,19 @@ def test_today_sends_a_card_per_competition_with_the_channel_button():
     assert epl.sent_photo.filename == "futera-epl-2026-12-05.jpg"
     publish = NewsAction.unpack(ucl.markup.inline_keyboard[0][0].callback_data)
     assert publish.action == "pub" and epl.markup is not None
-    assert app.cards.calls[0][2:] == (MOSCOW_TZ, "МСК", "FUTERA")
+    assert app.cards.calls[0][2:] == (MOSCOW_TZ, "FUTERA")
 
 
-def test_today_long_list_missing_card_and_partial_failure():
-    posts = [DayPost(EPL, b"card", "🏴 <b>АПЛ</b>", rest="<code>18:00</code> A — B"),
+def test_today_missing_card_and_partial_failure():
+    posts = [DayPost(EPL, b"card", "🏴 <b>Расписание АПЛ на 5 декабря</b>"),
              DayPost(UCL, None, "🏆 <b>Лига чемпионов</b>\n\n<code>23:00</code> C — D")]
     request = FakeMessage("📅 Матчи сегодня")
     asyncio.run(show_today(request, today_app([(EPL, [FIXTURE])], posts, ["Бундеслига"],
                                               channel=False)))
 
-    card, rest, text_only, warning = request.replies
-    assert card.caption == "🏴 <b>АПЛ</b>" and card.markup is None  # no channel configured
-    assert rest.text == "<code>18:00</code> A — B"
+    card, text_only, warning = request.replies
+    assert card.caption == "🏴 <b>Расписание АПЛ на 5 декабря</b>"
+    assert card.markup is None  # no channel configured
     assert text_only.text.endswith("C — D") and not hasattr(text_only, "sent_photo")
     assert "Расписание загружено не полностью: Бундеслига" in warning.text
 

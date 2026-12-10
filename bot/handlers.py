@@ -26,7 +26,7 @@ from .keyboards import (
     published_keyboard, settings_keyboard,
 )
 from .notifier import DeliveryError
-from .render import fit_post, parse_post, render_post, render_result, split_message
+from .render import fit_post, parse_post, render_post, render_result
 from .sources import LANGUAGE_CONTROLS, LANGUAGE_NAMES
 from .storage import NewsRecord
 from .textutil import esc, html_to_text
@@ -147,7 +147,7 @@ async def cmd_latest(message: Message, command: CommandObject, app: App) -> None
 
 
 async def show_today(message: Message, app: App) -> None:
-    """A FUTERA card per competition with its matches as the caption and «📢 В канал»."""
+    """A FUTERA card per competition with a one-line caption and «📢 В канал»."""
     day, groups, failed = await app.matches.day_overview(tz=MOSCOW_TZ)
     if not groups:
         if failed:
@@ -157,7 +157,7 @@ async def show_today(message: Message, app: App) -> None:
             await message.answer("📅 Сегодня матчей отслеживаемых турниров нет.")
         return
     keyboard = publish_keyboard() if app.channel is not None else None
-    posts = await app.cards.day_posts(day, groups, MOSCOW_TZ, tz_label="МСК",
+    posts = await app.cards.day_posts(day, groups, MOSCOW_TZ,
                                       signature=app.config.post_signature)
     for post in posts:
         try:
@@ -171,9 +171,6 @@ async def show_today(message: Message, app: App) -> None:
         except TelegramAPIError as exc:
             log.warning("Не удалось отправить расписание %s на %s: %s",
                         post.league.name, day, exc)
-            continue
-        for chunk in split_message(post.rest) if post.rest else ():
-            await message.answer(chunk)
     if failed:
         await message.answer(f"⚠️ Расписание загружено не полностью: {esc(', '.join(failed))}")
 
